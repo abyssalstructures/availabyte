@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/availabyte-core",
+    "crates/availabyte-platform",
+    "crates/availabyte-cli",
+    "crates/availabyte-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+authors = ["Availabyte Contributors"]
+repository = "https://github.com/abyssalstructures/availabyte"
+
+[workspace.dependencies]
+availabyte-core = { path = "crates/availabyte-core" }
+availabyte-platform = { path = "crates/availabyte-platform" }
+
+anyhow = "1.0"
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+rayon = "1.12.0"
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+trash = "5.4.0"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

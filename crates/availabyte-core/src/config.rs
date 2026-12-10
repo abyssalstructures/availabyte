@@ -1,0 +1,184 @@
+use std::path::PathBuf;
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
+        }
+    }
+
+    pub const fn toggled(self) -> Self {
+        match self {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SizeMetric {
+    #[default]
+    Allocated,
+    Logical,
+}
+
+impl SizeMetric {
+    pub const fn label(self) -> &'static str {
+        match self {
+            SizeMetric::Allocated => "Size on Disk",
+            SizeMetric::Logical => "Logical Size",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VizMode {
+    #[default]
+    Sunburst,
+    Treemap,
+}
+
+impl VizMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            VizMode::Sunburst => "Sunburst",
+            VizMode::Treemap => "Treemap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ScanEnginePref {
+    #[default]
+    AutoMft,
+    StandardParallel,
+}
+
+impl ScanEnginePref {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ScanEnginePref::AutoMft => "Auto (MFT Turbo + Parallel Fallback)",
+            ScanEnginePref::StandardParallel => "Standard Parallel Walker",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RowDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl RowDensity {
+    pub const fn label(self) -> &'static str {
+        match self {
+            RowDensity::Comfortable => "Comfortable",
+            RowDensity::Compact => "Compact",
+        }
+    }
+
+    pub const fn row_height_px(self) -> f32 {
+        match self {
+            RowDensity::Comfortable => 40.0,
+            RowDensity::Compact => 30.0,
+        }
+    }
+}
+
+pub const DEFAULT_SIDEBAR_WIDTH: f32 = 252.0;
+pub const DEFAULT_OVERVIEW_TOP_HEIGHT: f32 = 350.0;
+pub const DEFAULT_SUGGESTIONS_WIDTH: f32 = 390.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub theme: ThemeMode,
+    pub size_metric: SizeMetric,
+    pub default_viz: VizMode,
+    pub scan_engine: ScanEnginePref,
+    pub row_density: RowDensity,
+    pub confirm_before_trash: bool,
+    pub show_system_hints: bool,
+    pub min_dupe_size_mb: u64,
+    pub sidebar_width: f32,
+    pub overview_top_height: f32,
+    pub suggestions_width: f32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::Dark,
+            size_metric: SizeMetric::Allocated,
+            default_viz: VizMode::Sunburst,
+            scan_engine: ScanEnginePref::AutoMft,
+            row_density: RowDensity::Comfortable,
+            confirm_before_trash: true,
+            show_system_hints: true,
+            min_dupe_size_mb: 10,
+            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            overview_top_height: DEFAULT_OVERVIEW_TOP_HEIGHT,
+            suggestions_width: DEFAULT_SUGGESTIONS_WIDTH,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn reset_layout(&mut self) {
+        self.sidebar_width = DEFAULT_SIDEBAR_WIDTH;
+        self.overview_top_height = DEFAULT_OVERVIEW_TOP_HEIGHT;
+        self.suggestions_width = DEFAULT_SUGGESTIONS_WIDTH;
+    }
+
+    pub fn has_custom_layout(&self) -> bool {
+        (self.sidebar_width - DEFAULT_SIDEBAR_WIDTH).abs() > 0.5
+            || (self.overview_top_height - DEFAULT_OVERVIEW_TOP_HEIGHT).abs() > 0.5
+            || (self.suggestions_width - DEFAULT_SUGGESTIONS_WIDTH).abs() > 0.5
+    }
+
+    pub fn clamp_layout(&mut self) {
+        self.sidebar_width = self.sidebar_width.clamp(190.0, 420.0);
+        self.overview_top_height = self.overview_top_height.clamp(200.0, 640.0);
+        self.suggestions_width = self.suggestions_width.clamp(240.0, 640.0);
+    }
+}
+
+pub fn settings_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("Availabyte").join("settings.json"))
+}
+
+pub fn load_settings() -> AppSettings {
+    let Some(path) = settings_path() else {
+        return AppSettings::default();
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return AppSettings::default();
+    };
+    let mut settings: AppSettings = serde_json::from_str(&raw).unwrap_or_default();
+    settings.clamp_layout();
+    settings
+}
+
+pub fn save_settings(settings: &AppSettings) -> anyhow::Result<PathBuf> {
+    let path = settings_path().context("Could not determine OS config directory")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create settings directory {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(settings)?;
+    std::fs::write(&path, json)
+        .with_context(|| format!("Failed to write settings to {}", path.display()))?;
+    Ok(path)
+}
