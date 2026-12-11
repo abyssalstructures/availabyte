@@ -389,7 +389,14 @@ pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                 .child(nav_item(
                     "nav-settings",
                     "Settings",
-                    Some("Ctrl+,".to_string()),
+                    Some(
+                        if cfg!(target_os = "macos") {
+                            "⌘,"
+                        } else {
+                            "Ctrl+,"
+                        }
+                        .to_string(),
+                    ),
                     app.active_tab == NavTab::Settings,
                     p,
                     cx.listener(|this, _, _, cx| {

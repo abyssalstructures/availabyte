@@ -14,5 +14,8 @@ availabyte-core.workspace = true
 rayon.workspace = true
 trash.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

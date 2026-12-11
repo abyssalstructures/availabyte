@@ -180,41 +180,73 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .flex_col()
                 .gap_4()
                 .child(section_title("Scanning & Accuracy", p))
-                .child(setting_row(
-                    "Scan Engine",
-                    "Auto uses raw sequential NTFS $MFT when elevated and falls back to parallel Win32 scanning.",
-                    p,
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(option_chip(
-                            "set-eng-mft",
-                            "Auto (MFT + Parallel)",
-                            s.scan_engine == ScanEnginePref::AutoMft,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.update_settings(
-                                    |cfg| cfg.scan_engine = ScanEnginePref::AutoMft,
-                                    cx,
-                                );
-                            }),
-                        ))
-                        .child(option_chip(
-                            "set-eng-walk",
-                            "Parallel Walker Only",
-                            s.scan_engine == ScanEnginePref::StandardParallel,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.update_settings(
-                                    |cfg| cfg.scan_engine = ScanEnginePref::StandardParallel,
-                                    cx,
-                                );
-                            }),
-                        )),
-                ))
+                .when(cfg!(windows), |card| {
+                    card.child(setting_row(
+                        "Scan Engine",
+                        "Auto uses raw sequential NTFS $MFT when elevated and falls back to parallel Win32 scanning.",
+                        p,
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "set-eng-mft",
+                                "Auto (MFT + Parallel)",
+                                s.scan_engine == ScanEnginePref::AutoMft,
+                                p,
+                                cx.listener(|this, _, _, cx| {
+                                    this.update_settings(
+                                        |cfg| cfg.scan_engine = ScanEnginePref::AutoMft,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(option_chip(
+                                "set-eng-walk",
+                                "Parallel Walker Only",
+                                s.scan_engine == ScanEnginePref::StandardParallel,
+                                p,
+                                cx.listener(|this, _, _, cx| {
+                                    this.update_settings(
+                                        |cfg| cfg.scan_engine = ScanEnginePref::StandardParallel,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    ))
+                })
+                .when(cfg!(target_os = "macos"), |card| {
+                    card.child(setting_row(
+                        "Scan Engine",
+                        "Parallel APFS scanner traverses firmlinks, detects iCloud dataless placeholders, and deduplicates hardlinks.",
+                        p,
+                        pill_badge("Parallel APFS Scanner", p.accent_soft, p.accent),
+                    ))
+                    .child(setting_row(
+                        "Full Disk Access",
+                        "macOS restricts ~/Library, Mail, and Time Machine unless Availabyte is enabled under System Settings → Privacy & Security → Full Disk Access.",
+                        p,
+                        pill_badge(
+                            if app.is_elevated {
+                                "Root Access Active"
+                            } else {
+                                "Standard Permissions"
+                            },
+                            if app.is_elevated {
+                                p.success_soft
+                            } else {
+                                p.card_alt
+                            },
+                            if app.is_elevated {
+                                p.success
+                            } else {
+                                p.text_secondary
+                            },
+                        ),
+                    ))
+                })
                 .child(setting_row(
                     "Primary Size Metric",
-                    "Size on Disk respects cluster allocation, NTFS compression, hardlinks, and cloud placeholders (0 B).",
+                    "Size on Disk respects cluster allocation, compression, hardlinks, and cloud placeholders (0 B).",
                     p,
                     div()
                         .flex()
@@ -244,38 +276,40 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                             }),
                         )),
                 ))
-                .child(setting_row(
-                    "Administrator Privileges",
-                    "Windows requires elevation to read raw NTFS $MFT tables directly for sub-second drive scans.",
-                    p,
-                    if app.is_elevated {
-                        pill_badge("Elevated · MFT Turbo Active", p.success_soft, p.success)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .id("set-relaunch-admin")
-                            .px_3()
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .bg(p.accent_soft)
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.accent)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.trigger_elevated_relaunch(cx);
-                                }),
-                            )
-                            .child(if app.is_elevating {
-                                "Elevating..."
-                            } else {
-                                "Relaunch as Administrator"
-                            })
-                            .into_any_element()
-                    },
-                )),
+                .when(cfg!(windows), |card| {
+                    card.child(setting_row(
+                        "Administrator Privileges",
+                        "Windows requires elevation to read raw NTFS $MFT tables directly for sub-second drive scans.",
+                        p,
+                        if app.is_elevated {
+                            pill_badge("Elevated · MFT Turbo Active", p.success_soft, p.success)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id("set-relaunch-admin")
+                                .px_3()
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(p.accent_soft)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.trigger_elevated_relaunch(cx);
+                                    }),
+                                )
+                                .child(if app.is_elevating {
+                                    "Elevating..."
+                                } else {
+                                    "Relaunch as Administrator"
+                                })
+                                .into_any_element()
+                        },
+                    ))
+                }),
         )
         // Cleanup & Safety card
         .child(
@@ -286,8 +320,16 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .gap_4()
                 .child(section_title("Cleanup & Safety", p))
                 .child(setting_row(
-                    "Confirm Before Recycle Bin",
-                    "Show a confirmation dialog before sending staged files and folders to the Recycle Bin.",
+                    if cfg!(windows) {
+                        "Confirm Before Recycle Bin"
+                    } else {
+                        "Confirm Before Trash"
+                    },
+                    if cfg!(windows) {
+                        "Show a confirmation dialog before sending staged files and folders to the Recycle Bin."
+                    } else {
+                        "Show a confirmation dialog before sending staged files and folders to the Trash."
+                    },
                     p,
                     option_chip(
                         "set-confirm-trash",

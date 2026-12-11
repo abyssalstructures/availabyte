@@ -1,6 +1,11 @@
+#[cfg(not(any(windows, unix)))]
 mod fallback_walker;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(unix)]
 mod unix;
+#[cfg(unix)]
+mod unix_walker;
 #[cfg(windows)]
 mod windows;
 
@@ -62,13 +67,19 @@ impl VolumeInfo {
             self.display_name.to_ascii_lowercase()
         );
         if lower.contains("google drive") {
-            Some(
-                "Google Drive is a virtual cloud mount — reported space reflects cloud storage, not actual disk usage on this PC. Its local cache typically lives on C: (%LOCALAPPDATA%\\Google\\DriveFS)."
-                    .to_string(),
-            )
+            let cache_hint = if cfg!(target_os = "macos") {
+                "Its local cache typically lives under ~/Library/CloudStorage or ~/Library/Application Support/Google/DriveFS."
+            } else if cfg!(windows) {
+                "Its local cache typically lives on C: (%LOCALAPPDATA%\\Google\\DriveFS)."
+            } else {
+                "Its local cache typically lives under ~/.cache or your cloud sync directory."
+            };
+            Some(format!(
+                "Google Drive is a virtual cloud mount — reported space reflects cloud storage, not actual local disk consumption. {cache_hint}"
+            ))
         } else {
             Some(
-                "This appears to be a virtual cloud mount — reported capacity reflects cloud storage rather than local disk consumption, and cached files often reside on another drive (typically C:)."
+                "This appears to be a virtual cloud mount — reported capacity reflects cloud storage rather than local disk consumption, and cached files often reside on the main system drive."
                     .to_string(),
             )
         }
@@ -191,7 +202,11 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
     {
         windows::volumes::list_volumes()
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        macos::list_volumes()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         unix::list_volumes()
     }
@@ -206,7 +221,11 @@ pub fn is_elevated() -> bool {
     {
         windows::volumes::is_elevated()
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        macos::is_elevated()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         unix::is_elevated()
     }
@@ -238,7 +257,11 @@ pub fn scan_path(
     {
         windows::scan_path(req, progress, cancel)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        unix_walker::scan_path(req, progress, cancel)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         fallback_walker::scan_path(req, progress, cancel)
     }
@@ -259,7 +282,11 @@ pub fn reveal_in_file_manager(path: &Path) -> anyhow::Result<()> {
     {
         windows::volumes::reveal_in_file_manager(path)
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        macos::reveal_in_file_manager(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         unix::reveal_in_file_manager(path)
     }
@@ -296,7 +323,15 @@ mod tests {
         };
         assert_eq!(gdrive.kind_badge(), "Cloud");
         let msg = gdrive.cloud_disclaimer().unwrap();
-        assert!(msg.contains("DriveFS"));
-        assert!(msg.contains("C:"));
+        assert!(msg.contains("virtual cloud mount"));
+        #[cfg(windows)]
+        {
+            assert!(msg.contains("DriveFS"));
+            assert!(msg.contains("C:"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(msg.contains("CloudStorage"));
+        }
     }
 }

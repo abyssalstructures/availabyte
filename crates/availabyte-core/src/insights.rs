@@ -239,6 +239,42 @@ pub fn explain_item(name: &str, full_path: &Path) -> Option<SystemExplanation> {
             safety: "Safe to empty once verified.",
             tip: "Empty Recycle Bin from Desktop or File Explorer to reclaim space permanently.",
         }),
+        "deriveddata" => Some(SystemExplanation {
+            title: "Xcode DerivedData (DerivedData)",
+            summary: "Stores Xcode build intermediates, module caches, and prebuilt indexes for macOS/iOS projects.",
+            safety: "Safe to delete — Xcode rebuilds cleanly on next compile.",
+            tip: "Clean old derived build products regularly to reclaim tens of gigabytes.",
+        }),
+        "coresimulator" => Some(SystemExplanation {
+            title: "Xcode iOS/watchOS Simulators (CoreSimulator)",
+            summary: "Stores installed iOS, iPadOS, and watchOS simulator runtimes and virtual device disk images.",
+            safety: "Avoid manual rm inside live devices — prune via `xcrun simctl`.",
+            tip: "Run `xcrun simctl delete unavailable` to remove obsolete simulator images safely.",
+        }),
+        ".trash" => Some(SystemExplanation {
+            title: "User Trash (~/.Trash)",
+            summary: "Stores items moved to Trash on macOS or Linux that have not yet been permanently emptied.",
+            safety: "Safe to empty once verified.",
+            tip: "Empty Trash in Finder or your desktop file manager to reclaim space.",
+        }),
+        "mobilesync" => Some(SystemExplanation {
+            title: "iPhone / iPad Local Backups (MobileSync)",
+            summary: "Stores local iOS device backups managed by Finder.",
+            safety: "Keep if you rely on local backups rather than iCloud.",
+            tip: "Manage or remove old device backups from Finder → Manage Backups.",
+        }),
+        "caches" => Some(SystemExplanation {
+            title: "Application Caches (Caches)",
+            summary: "Regenerable application, browser, and package-manager caches (e.g. ~/Library/Caches or ~/.cache).",
+            safety: "Mostly safe to trim inactive app caches; avoid deleting active runtime locks.",
+            tip: "Inspect subfolders before staging large stale cache directories.",
+        }),
+        "homebrew" => Some(SystemExplanation {
+            title: "Homebrew Package Store (Homebrew)",
+            summary: "Stores installed Homebrew formulas, casks, and downloaded source bottles.",
+            safety: "Safe to prune old versions with `brew cleanup`.",
+            tip: "Run `brew cleanup -s` in Terminal to clear stale downloads and old kegs.",
+        }),
         "node_modules" => Some(SystemExplanation {
             title: "JavaScript / Node Dependencies (node_modules)",
             summary: "Installed npm/pnpm/yarn packages for a project.",

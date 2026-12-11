@@ -330,7 +330,11 @@ pub fn render_header(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> im
                                 .bg(p.card_alt)
                                 .text_xs()
                                 .text_color(p.text_muted)
-                                .child("Ctrl+K")
+                                .child(if cfg!(target_os = "macos") {
+                                    "⌘K"
+                                } else {
+                                    "Ctrl+K"
+                                })
                                 .into_any_element()
                         }),
                 )

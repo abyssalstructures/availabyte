@@ -462,6 +462,10 @@ pub fn is_known_cache_dir_name(name: &str) -> bool {
             | ".parcel-cache"
             | ".next"
             | ".turbo"
+            | "deriveddata"
+            | "pods"
+            | "carthage"
+            | "cocoapods"
     )
 }
 
