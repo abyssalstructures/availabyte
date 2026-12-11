@@ -2,7 +2,7 @@
 mod fallback_walker;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod unix;
 #[cfg(unix)]
 mod unix_walker;
