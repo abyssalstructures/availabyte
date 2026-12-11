@@ -239,6 +239,42 @@ pub fn explain_item(name: &str, full_path: &Path) -> Option<SystemExplanation> {
             safety: "Safe to empty once verified.",
             tip: "Empty Recycle Bin from Desktop or File Explorer to reclaim space permanently.",
         }),
+        "journal" => Some(SystemExplanation {
+            title: "systemd Journal Logs (/var/log/journal)",
+            summary: "Stores structured persistent system and service logs managed by systemd-journald.",
+            safety: "Do NOT delete active files manually — vacuum cleanly via journalctl.",
+            tip: "Run `sudo journalctl --vacuum-size=200M` to cap journal disk usage safely.",
+        }),
+        "docker" => Some(SystemExplanation {
+            title: "Docker Engine Data (/var/lib/docker)",
+            summary: "Stores container writable layers, images, volumes, and buildx caches.",
+            safety: "Do NOT delete manually while Docker is running.",
+            tip: "Run `docker system df` and `docker system prune` (or `docker builder prune`) to reclaim space cleanly.",
+        }),
+        "flatpak" => Some(SystemExplanation {
+            title: "Flatpak App Runtimes (flatpak)",
+            summary: "Stores sandboxed Linux applications, shared runtimes, and OSTree repo objects.",
+            safety: "Avoid deleting manually — use the `flatpak` CLI.",
+            tip: "Run `flatpak uninstall --unused` to remove orphaned runtimes safely.",
+        }),
+        "snap" => Some(SystemExplanation {
+            title: "Snap Packages (snap)",
+            summary: "Stores compressed snap revisions and app user data.",
+            safety: "Managed by snapd — avoid manual edits inside /var/lib/snapd.",
+            tip: "Remove disabled old revisions cleanly or lower `refresh.retain` via `snap set system refresh.retain=2`.",
+        }),
+        "trash" | ".trash" => Some(SystemExplanation {
+            title: "Linux Desktop Trash (~/.local/share/Trash)",
+            summary: "Contains items moved to Trash following the FreeDesktop Trash specification.",
+            safety: "Safe to empty once verified.",
+            tip: "Empty Trash in your file manager (`trash-empty` CLI if installed) to free space.",
+        }),
+        "apt" => Some(SystemExplanation {
+            title: "APT Package Cache (/var/cache/apt)",
+            summary: "Stores downloaded `.deb` package archives and APT package lists.",
+            safety: "Downloaded package archives in `/var/cache/apt/archives` can be cleared cleanly.",
+            tip: "Run `sudo apt clean` or `sudo apt autoclean` to clear cached `.deb` installers.",
+        }),
         "node_modules" => Some(SystemExplanation {
             title: "JavaScript / Node Dependencies (node_modules)",
             summary: "Installed npm/pnpm/yarn packages for a project.",

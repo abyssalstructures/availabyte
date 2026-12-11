@@ -77,9 +77,15 @@ pub fn render_staging_bar(
                     }),
                 )
                 .child(if app.is_trashing {
-                    "Moving to Recycle Bin..."
-                } else {
+                    if cfg!(windows) {
+                        "Moving to Recycle Bin..."
+                    } else {
+                        "Moving to Trash..."
+                    }
+                } else if cfg!(windows) {
                     "Move to Recycle Bin"
+                } else {
+                    "Move to Trash"
                 }),
         )
 }
@@ -136,12 +142,23 @@ pub fn render_confirm_modal(
                         .text_base()
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.text_primary)
-                        .child("Move staged items to Recycle Bin?"),
+                        .child(if cfg!(windows) {
+                            "Move staged items to Recycle Bin?"
+                        } else {
+                            "Move staged items to Trash?"
+                        }),
                 )
-                .child(div().text_sm().text_color(p.text_secondary).child(format!(
-                    "{count} item(s) totaling {} will be moved to your OS Recycle Bin. You can restore them from Recycle Bin if needed.",
-                    format_bytes(bytes)
-                )))
+                .child(div().text_sm().text_color(p.text_secondary).child(if cfg!(windows) {
+                    format!(
+                        "{count} item(s) totaling {} will be moved to your OS Recycle Bin. You can restore them from Recycle Bin if needed.",
+                        format_bytes(bytes)
+                    )
+                } else {
+                    format!(
+                        "{count} item(s) totaling {} will be moved to your Trash. You can restore them from Trash if needed.",
+                        format_bytes(bytes)
+                    )
+                }))
                 .when(!preview_paths.is_empty(), |this| {
                     this.child(
                         div()
@@ -216,7 +233,11 @@ pub fn render_confirm_modal(
                                         this.commit_trash_staged(cx);
                                     }),
                                 )
-                                .child("Move to Recycle Bin"),
+                                .child(if cfg!(windows) {
+                                    "Move to Recycle Bin"
+                                } else {
+                                    "Move to Trash"
+                                }),
                         ),
                 ),
         )

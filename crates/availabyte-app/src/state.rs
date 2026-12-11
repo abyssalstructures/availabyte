@@ -1080,14 +1080,19 @@ impl AvailabyteApp {
                             app.recompute_filtered(cx);
                             app.recompute_layouts();
 
+                            let bin_name = if cfg!(windows) {
+                                "Recycle Bin"
+                            } else {
+                                "Trash"
+                            };
                             app.status_toast = Some(if failures == 0 {
                                 format!(
-                                    "Moved {trashed_count} item(s) ({}) to Recycle Bin",
+                                    "Moved {trashed_count} item(s) ({}) to {bin_name}",
                                     format_bytes(freed_bytes)
                                 )
                             } else {
                                 format!(
-                                    "Moved {trashed_count} item(s) to Recycle Bin; {failures} failed (check permissions)"
+                                    "Moved {trashed_count} item(s) to {bin_name}; {failures} failed (check permissions)"
                                 )
                             });
                             cx.notify();
@@ -1394,14 +1399,15 @@ impl AvailabyteApp {
 
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        if ks.modifiers.control && ks.key.eq_ignore_ascii_case("k") {
+        let is_primary_mod = ks.modifiers.secondary(cx) || ks.modifiers.control;
+        if is_primary_mod && ks.key.eq_ignore_ascii_case("k") {
             self.search_focused = true;
             self.active_tab = NavTab::Overview;
             window.focus(&self.root_focus_handle, cx);
             cx.notify();
             return;
         }
-        if ks.modifiers.control && ks.key == "," {
+        if is_primary_mod && ks.key == "," {
             self.active_tab = NavTab::Settings;
             self.search_focused = false;
             cx.notify();
