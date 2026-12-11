@@ -62,6 +62,7 @@ fn is_pseudo_fs(fstype: &str) -> bool {
             | "bpf"
             | "nsfs"
             | "ramfs"
+            | "rootfs"
             | "rpc_pipefs"
             | "fuse.portal"
             | "fuse.gvfsd-fuse"
@@ -74,6 +75,8 @@ fn is_internal_mount_path(mount_point: &str) -> bool {
         return false;
     }
     if mount_point.starts_with("/mnt/wslg")
+        || mount_point.starts_with("/usr/lib/wsl")
+        || mount_point == "/init"
         || mount_point.starts_with("/snap/")
         || mount_point == "/snap"
         || mount_point.starts_with("/proc")
@@ -367,6 +370,8 @@ tmpfs /run tmpfs rw 0 0
 /dev/nvme0n1p2 /home btrfs rw,relatime 0 0
 /dev/loop0 /snap/core22/100 squashfs ro 0 0
 none /mnt/wslg/distro overlay rw 0 0
+none /usr/lib/wsl/drivers 9p ro 0 0
+rootfs /init rootfs ro 0 0
 /dev/sda1 /media/user/USB\\040Disk exfat rw 0 0
 //nas/share /mnt/nas cifs rw 0 0
 ";
