@@ -10,7 +10,8 @@ use availabyte_core::{
     AppSettings, DEFAULT_OVERVIEW_TOP_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DEFAULT_SUGGESTIONS_WIDTH,
     DiskTree, DuplicateGroup, DuplicateProgress, InsightGroup, NodeId, QueryFilter, ScanEnginePref,
     SearchParams, SizeMetric, Snapshot, SnapshotDiff, SunburstArc, ThemeMode, TreemapRect, VizMode,
-    analyze_insights, compute_sunburst, create_snapshot, diff_snapshots, find_duplicates,
+    WindowFrameMode, analyze_insights, compute_sunburst, create_snapshot, diff_snapshots,
+    find_duplicates,
     format_bytes, list_snapshots, load_settings, save_settings, save_snapshot,
     search_tree_streaming,
 };
@@ -1405,6 +1406,29 @@ impl AvailabyteApp {
             self.recompute_insights_async(cx);
             self.recompute_filtered(cx);
             self.recompute_layouts();
+        }
+        cx.notify();
+    }
+
+    pub fn set_window_frame(
+        &mut self,
+        mode: WindowFrameMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.window_frame == mode {
+            return;
+        }
+        self.settings.window_frame = mode;
+        let _ = save_settings(&self.settings);
+        #[cfg(target_os = "linux")]
+        {
+            window.request_decorations(ui::window_chrome::preferred_window_decorations(mode));
+            window.refresh();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = window;
         }
         cx.notify();
     }

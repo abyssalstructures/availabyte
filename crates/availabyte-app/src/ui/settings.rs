@@ -1,4 +1,6 @@
-use availabyte_core::{RowDensity, ScanEnginePref, SizeMetric, ThemeMode, VizMode, settings_path};
+use availabyte_core::{
+    RowDensity, ScanEnginePref, SizeMetric, ThemeMode, VizMode, WindowFrameMode, settings_path,
+};
 use gpui::{Context, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::state::AvailabyteApp;
@@ -68,6 +70,38 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                             }),
                         )),
                 ))
+                .when(cfg!(target_os = "linux"), |card| {
+                    card.child(setting_row(
+                        "Window Frame",
+                        "Integrated uses Availabyte's theme-matched titlebar on Wayland and composited X11; System requests native window manager borders.",
+                        p,
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(option_chip(
+                                "set-frame-integrated",
+                                "Integrated (Default)",
+                                s.window_frame == WindowFrameMode::Integrated,
+                                p,
+                                cx.listener(|this, _, window, cx| {
+                                    this.set_window_frame(
+                                        WindowFrameMode::Integrated,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .child(option_chip(
+                                "set-frame-system",
+                                "System",
+                                s.window_frame == WindowFrameMode::System,
+                                p,
+                                cx.listener(|this, _, window, cx| {
+                                    this.set_window_frame(WindowFrameMode::System, window, cx);
+                                }),
+                            )),
+                    ))
+                })
                 .child(setting_row(
                     "Table Row Density",
                     "Switch between airy Studio rows and compact high-density rows.",

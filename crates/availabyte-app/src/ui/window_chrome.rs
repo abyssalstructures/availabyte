@@ -1,8 +1,9 @@
+use availabyte_core::WindowFrameMode;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, Corners, CursorStyle, FontWeight,
     HitboxBehavior, Hsla, MAX_BUTTONS_PER_SIDE, MouseButton, PathBuilder, Pixels, Point,
-    ResizeEdge, Size, Tiling, Window, WindowButton, WindowButtonLayout, WindowControls, canvas,
-    div, point, prelude::*, px, transparent_black,
+    ResizeEdge, Size, Tiling, Window, WindowButton, WindowButtonLayout, WindowControls,
+    WindowDecorations, canvas, div, point, prelude::*, px, transparent_black,
 };
 
 use crate::state::AvailabyteApp;
@@ -11,6 +12,14 @@ use crate::theme::ThemePalette;
 const CSD_SHADOW_SIZE: Pixels = px(8.0);
 const CSD_CORNER_RADIUS: Pixels = px(10.0);
 const CSD_TITLEBAR_HEIGHT: Pixels = px(36.0);
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn preferred_window_decorations(mode: WindowFrameMode) -> WindowDecorations {
+    match mode {
+        WindowFrameMode::Integrated => WindowDecorations::Client,
+        WindowFrameMode::System => WindowDecorations::Server,
+    }
+}
 
 fn default_button_layout() -> WindowButtonLayout {
     WindowButtonLayout {
@@ -559,6 +568,18 @@ mod tests {
         assert_eq!(
             resize_edge(point(px(796.0), px(300.0)), border, win_size, left_tiled),
             Some(ResizeEdge::Right)
+        );
+    }
+
+    #[test]
+    fn preferred_window_decorations_maps_frame_modes() {
+        assert_eq!(
+            preferred_window_decorations(WindowFrameMode::Integrated),
+            WindowDecorations::Client
+        );
+        assert_eq!(
+            preferred_window_decorations(WindowFrameMode::System),
+            WindowDecorations::Server
         );
     }
 }

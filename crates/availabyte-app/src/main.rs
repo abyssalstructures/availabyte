@@ -63,6 +63,10 @@ fn main() {
         };
         #[cfg(target_os = "linux")]
         {
+            let initial_settings = availabyte_core::load_settings();
+            options.window_decorations = Some(ui::window_chrome::preferred_window_decorations(
+                initial_settings.window_frame,
+            ));
             options.icon = load_linux_window_icon();
         }
         cx.open_window(

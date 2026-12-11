@@ -98,6 +98,22 @@ impl RowDensity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WindowFrameMode {
+    #[default]
+    Integrated,
+    System,
+}
+
+impl WindowFrameMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            WindowFrameMode::Integrated => "Integrated",
+            WindowFrameMode::System => "System",
+        }
+    }
+}
+
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 252.0;
 pub const DEFAULT_OVERVIEW_TOP_HEIGHT: f32 = 350.0;
 pub const DEFAULT_SUGGESTIONS_WIDTH: f32 = 390.0;
@@ -110,6 +126,7 @@ pub struct AppSettings {
     pub default_viz: VizMode,
     pub scan_engine: ScanEnginePref,
     pub row_density: RowDensity,
+    pub window_frame: WindowFrameMode,
     pub confirm_before_trash: bool,
     pub show_system_hints: bool,
     pub min_dupe_size_mb: u64,
@@ -126,6 +143,7 @@ impl Default for AppSettings {
             default_viz: VizMode::Sunburst,
             scan_engine: ScanEnginePref::AutoMft,
             row_density: RowDensity::Comfortable,
+            window_frame: WindowFrameMode::Integrated,
             confirm_before_trash: true,
             show_system_hints: true,
             min_dupe_size_mb: 10,
@@ -221,4 +239,27 @@ pub fn save_settings(settings: &AppSettings) -> anyhow::Result<PathBuf> {
     let json = serde_json::to_string_pretty(settings)?;
     write_file_atomic(&path, &json)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_frame_defaults_to_integrated_and_roundtrips() {
+        let legacy: AppSettings = serde_json::from_str("{}").expect("valid legacy JSON");
+        assert_eq!(legacy.window_frame, WindowFrameMode::Integrated);
+        assert_eq!(legacy.window_frame.label(), "Integrated");
+        assert_eq!(WindowFrameMode::System.label(), "System");
+
+        for mode in [WindowFrameMode::Integrated, WindowFrameMode::System] {
+            let settings = AppSettings {
+                window_frame: mode,
+                ..AppSettings::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize");
+            let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded.window_frame, mode);
+        }
+    }
 }
