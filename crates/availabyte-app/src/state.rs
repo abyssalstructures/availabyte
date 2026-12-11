@@ -175,37 +175,45 @@ impl AvailabyteApp {
             let _ = init_tx.send((volumes, snapshots));
         });
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(40))
-                    .await;
-                match init_rx.try_recv() {
-                    Ok((volumes, snapshots)) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.volumes = volumes;
-                            app.snapshots = snapshots;
-                            app.is_loading_volumes = false;
-                            cx.notify();
-                        });
-                        break;
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.is_loading_volumes = false;
-                            cx.notify();
-                        });
-                        break;
-                    }
-                    Err(mpsc::TryRecvError::Empty) => {}
+        let (volumes, snapshots, is_loading_volumes) =
+            match init_rx.recv_timeout(Duration::from_millis(150)) {
+                Ok((volumes, snapshots)) => (volumes, snapshots, false),
+                Err(mpsc::RecvTimeoutError::Disconnected) => (Vec::new(), Vec::new(), false),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(40))
+                                .await;
+                            match init_rx.try_recv() {
+                                Ok((volumes, snapshots)) => {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.volumes = volumes;
+                                        app.snapshots = snapshots;
+                                        app.is_loading_volumes = false;
+                                        cx.notify();
+                                    });
+                                    break;
+                                }
+                                Err(mpsc::TryRecvError::Disconnected) => {
+                                    let _ = this.update(cx, |app, cx| {
+                                        app.is_loading_volumes = false;
+                                        cx.notify();
+                                    });
+                                    break;
+                                }
+                                Err(mpsc::TryRecvError::Empty) => {}
+                            }
+                        }
+                    })
+                    .detach();
+                    (Vec::new(), Vec::new(), true)
                 }
-            }
-        })
-        .detach();
+            };
 
         Self {
-            volumes: Vec::new(),
-            is_loading_volumes: true,
+            volumes,
+            is_loading_volumes,
             is_elevated,
             is_elevating: false,
             active_tab: NavTab::Overview,
@@ -244,7 +252,7 @@ impl AvailabyteApp {
             scan_cancel: Arc::new(AtomicBool::new(false)),
             scan_generation: 0,
             is_picking_folder: false,
-            snapshots: Vec::new(),
+            snapshots,
             selected_diff: None,
             settings,
             theme_blend,

@@ -1,33 +1,32 @@
 use std::sync::{Arc, OnceLock};
 
 use availabyte_core::format_bytes;
-use gpui::{Context, FontWeight, Image, ImageFormat, MouseButton, div, img, prelude::*, px, relative};
+use gpui::{
+    App, Context, FontWeight, Image, ImageFormat, ImageSource, MouseButton, RenderImage, div, img,
+    prelude::*, px, relative,
+};
 
 use crate::state::{AvailabyteApp, NavTab};
 use crate::ui::pill_badge;
 use crate::ui::scrollbar::render_vertical_scrollbar;
 
-fn app_brand_icon(is_light: bool) -> Arc<Image> {
-    static DARK_ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    static LIGHT_ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    if is_light {
-        LIGHT_ICON
-            .get_or_init(|| {
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    include_bytes!("../../assets/icon-light-64.png").to_vec(),
-                ))
-            })
-            .clone()
+fn app_brand_icon(is_light: bool, cx: &App) -> ImageSource {
+    static DARK_ICON: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
+    static LIGHT_ICON: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
+    let (cache, bytes): (&OnceLock<Option<Arc<RenderImage>>>, &'static [u8]) = if is_light {
+        (&LIGHT_ICON, include_bytes!("../../assets/icon-light-64.png"))
     } else {
-        DARK_ICON
-            .get_or_init(|| {
-                Arc::new(Image::from_bytes(
-                    ImageFormat::Png,
-                    include_bytes!("../../assets/icon-dark-64.png").to_vec(),
-                ))
-            })
-            .clone()
+        (&DARK_ICON, include_bytes!("../../assets/icon-dark-64.png"))
+    };
+    let decoded = cache.get_or_init(|| {
+        Image::from_bytes(ImageFormat::Png, bytes.to_vec())
+            .to_image_data(cx.svg_renderer())
+            .ok()
+    });
+    if let Some(render) = decoded {
+        ImageSource::Render(render.clone())
+    } else {
+        ImageSource::Image(Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
     }
 }
 
@@ -65,7 +64,7 @@ pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(img(app_brand_icon(p.light_factor >= 0.5)).size(px(26.0)).flex_none())
+                                .child(img(app_brand_icon(p.light_factor >= 0.5, cx)).size(px(26.0)).flex_none())
                                 .child(
                                     div()
                                         .text_base()
