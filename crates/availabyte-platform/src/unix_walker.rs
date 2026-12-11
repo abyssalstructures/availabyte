@@ -156,7 +156,7 @@ fn walk_dir_task<'scope>(
             let logical = meta.len();
             let raw_alloc = meta.blocks().saturating_mul(512);
             if logical > 0 && raw_alloc < logical.saturating_sub(4096) {
-                flags |= NodeFlags::IS_COMPRESSED;
+                flags.insert(NodeFlags::IS_COMPRESSED);
             }
             let key = if meta.nlink() > 1 {
                 Some((meta.dev(), meta.ino()))
@@ -191,7 +191,7 @@ fn walk_dir_task<'scope>(
                 && let Some(key) = item.inode_key
                 && !guard.seen_inodes.insert(key)
             {
-                item.flags |= NodeFlags::IS_HARDLINK;
+                item.flags.insert(NodeFlags::IS_HARDLINK_DEDUPED);
                 item.allocated_size = 0;
             }
             if !item.is_dir {

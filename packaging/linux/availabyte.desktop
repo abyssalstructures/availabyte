@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Availabyte
+GenericName=Disk Space Analyzer
+Comment=Visual disk usage analyzer built with Rust and GPUI
+Exec=availabyte-app
+Icon=availabyte
+Terminal=false
+Categories=Utility;Filesystem;System;
+Keywords=disk;storage;space;treemap;sunburst;cleanup;
+StartupWMClass=availabyte-app
