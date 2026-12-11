@@ -9,6 +9,7 @@ pub mod sidebar;
 pub mod staging_bar;
 pub mod sunburst;
 pub mod treemap;
+pub mod window_chrome;
 
 use gpui::{Div, FontWeight, SharedString, div, prelude::*, px};
 

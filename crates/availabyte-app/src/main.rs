@@ -35,20 +35,38 @@ fn install_panic_hook() {
     }));
 }
 
+#[cfg(target_os = "linux")]
+fn load_linux_window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    image::load_from_memory_with_format(
+        include_bytes!("../assets/icon-64.png"),
+        image::ImageFormat::Png,
+    )
+    .ok()
+    .map(|img| std::sync::Arc::new(img.to_rgba8()))
+}
+
 fn main() {
     install_panic_hook();
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1380.0), px(880.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Availabyte".into()),
-                    ..Default::default()
-                }),
-                focus: true,
+        #[allow(unused_mut)]
+        let mut options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Availabyte".into()),
                 ..Default::default()
-            },
+            }),
+            focus: true,
+            app_id: Some("availabyte".into()),
+            window_min_size: Some(size(px(820.0), px(560.0))),
+            ..Default::default()
+        };
+        #[cfg(target_os = "linux")]
+        {
+            options.icon = load_linux_window_icon();
+        }
+        cx.open_window(
+            options,
             |window, cx| cx.new(|cx| AvailabyteApp::new(window, cx)),
         )
         .detach_and_log_err(cx);

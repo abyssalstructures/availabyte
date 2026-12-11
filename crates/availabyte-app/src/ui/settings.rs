@@ -416,6 +416,35 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .child(div().text_xs().text_color(p.text_secondary).child(
                     "Availabyte v0.1.0 · Free & Open Source under the Apache-2.0 License · Built in pure Rust with GPUI.",
                 ))
+                .child(setting_row(
+                    "Quit Availabyte",
+                    "Close the window and exit Availabyte.",
+                    p,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(pill_badge("Ctrl+Q", p.card_alt, p.text_muted))
+                        .child(
+                            div()
+                                .id("set-quit-app")
+                                .px_3()
+                                .py(px(6.0))
+                                .rounded(px(8.0))
+                                .bg(p.danger_soft)
+                                .border_1()
+                                .border_color(p.danger)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.danger)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .on_click(|_, window, _| {
+                                    window.remove_window();
+                                })
+                                .child("Quit"),
+                        ),
+                ))
                 .child(
                     div()
                         .text_xs()

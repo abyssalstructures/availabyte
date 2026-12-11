@@ -8,4 +8,4 @@ Icon=availabyte
 Terminal=false
 Categories=Utility;Filesystem;System;
 Keywords=disk;storage;space;treemap;sunburst;cleanup;
-StartupWMClass=availabyte-app
+StartupWMClass=availabyte

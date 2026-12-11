@@ -165,6 +165,18 @@ impl AvailabyteApp {
         let root_focus_handle = cx.focus_handle();
         window.focus(&root_focus_handle, cx);
 
+        cx.observe_window_appearance(window, |_, window, cx| {
+            window.refresh();
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_window_bounds(window, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_button_layout_changed(window, |_, _, cx| cx.notify())
+            .detach();
+
         let is_elevated = is_elevated();
         let default_viz = settings.default_viz;
 
@@ -1413,6 +1425,10 @@ impl AvailabyteApp {
             cx.notify();
             return;
         }
+        if is_primary_mod && ks.key.eq_ignore_ascii_case("q") {
+            window.remove_window();
+            return;
+        }
 
         if ks.key == "escape" {
             if self.confirm_trash_open {
@@ -1466,7 +1482,7 @@ impl AvailabyteApp {
 }
 
 impl Render for AvailabyteApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let show_staging = self.staged_summary().0 > 0 || self.is_trashing;
         let dragging_sidebar = matches!(
@@ -1474,10 +1490,7 @@ impl Render for AvailabyteApp {
             Some(ResizeTarget::Sidebar)
         );
 
-        div()
-            .id("availabyte-root")
-            .track_focus(&self.root_focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
+        let app_body = div()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if let Some(sb) = this.active_scrollbar.clone() {
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -1617,7 +1630,19 @@ impl Render for AvailabyteApp {
             )
             .when(self.confirm_trash_open, |this| {
                 this.child(ui::staging_bar::render_confirm_modal(self, cx))
-            })
+            });
+
+        div()
+            .id("availabyte-root")
+            .track_focus(&self.root_focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .size_full()
+            .child(ui::window_chrome::wrap_window_chrome(
+                self,
+                window,
+                cx,
+                app_body.into_any_element(),
+            ))
     }
 }
 
