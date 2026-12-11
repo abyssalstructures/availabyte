@@ -551,6 +551,7 @@ dependencies = [
  "availabyte-platform",
  "gpui",
  "gpui_platform",
+ "image",
 ]
 
 [[package]]
