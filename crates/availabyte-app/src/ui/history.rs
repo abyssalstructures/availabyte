@@ -102,7 +102,8 @@ pub fn render_history(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                     )
                 })
                 .children(app.snapshots.iter().enumerate().map(|(idx, snap)| {
-                    let can_compare_prev = idx + 1 < app.snapshots.len();
+                    let prev_same_root_idx = ((idx + 1)..app.snapshots.len())
+                        .find(|&j| app.snapshots[j].root_path.eq_ignore_ascii_case(&snap.root_path));
                     div()
                         .id(("snap-row", idx))
                         .px_3()
@@ -136,7 +137,7 @@ pub fn render_history(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                     snap.id
                                 ))),
                         )
-                        .when(can_compare_prev, |d| {
+                        .when_some(prev_same_root_idx, |d, prev_idx| {
                             d.child(
                                 div()
                                     .id(("compare-snap", idx))
@@ -153,7 +154,7 @@ pub fn render_history(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
-                                            this.compare_snapshots(idx + 1, idx, cx);
+                                            this.compare_snapshots(prev_idx, idx, cx);
                                         }),
                                     )
                                     .child("Compare with Previous"),

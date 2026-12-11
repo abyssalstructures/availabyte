@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use availabyte_core::{DiskTree, NodeFlags, NodeId};
-use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, FILETIME, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
@@ -25,14 +25,15 @@ pub fn scan_path(
     let start = Instant::now();
     progress.set_stage(ScanStage::Walking);
 
-    let cluster_size = volume_cluster_size(&req.path).max(512);
-    let mut tree = DiskTree::new_with_root(req.path.clone());
+    let root_path = crate::normalize_scan_path(&req.path);
+    let cluster_size = volume_cluster_size(&root_path).max(512);
+    let mut tree = DiskTree::new_with_root(root_path.clone());
     tree.volume_total_bytes = req.volume_total_bytes;
     tree.volume_used_bytes = req.volume_used_bytes;
     tree.scan_mode_label = "Parallel Scan".to_string();
 
     let tree_mutex = Mutex::new(tree);
-    let root_path = req.path.clone();
+    let root_error: Mutex<Option<String>> = Mutex::new(None);
 
     rayon::scope(|s| {
         walk_dir_task(
@@ -41,10 +42,17 @@ pub fn scan_path(
             root_path,
             cluster_size,
             &tree_mutex,
+            &root_error,
             progress,
             cancel,
         );
     });
+
+    if let Ok(mut err) = root_error.lock()
+        && let Some(msg) = err.take()
+    {
+        anyhow::bail!("{msg}");
+    }
 
     if cancel.load(Ordering::Relaxed) {
         anyhow::bail!("Scan cancelled");
@@ -61,22 +69,27 @@ pub fn scan_path(
     Ok(tree)
 }
 
+const REPARSE_TAG_NAME_SURROGATE_BIT: u32 = 0x2000_0000;
+
 struct PendingEntry {
     name: String,
     path: PathBuf,
     is_dir: bool,
+    skip_recurse: bool,
     logical_size: u64,
     allocated_size: u64,
     mtime_secs: i64,
     flags: NodeFlags,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_dir_task<'scope>(
     scope: &rayon::Scope<'scope>,
     parent_id: NodeId,
     dir_path: PathBuf,
     cluster_size: u64,
     tree_mutex: &'scope Mutex<DiskTree>,
+    root_error: &'scope Mutex<Option<String>>,
     progress: &'scope Arc<ScanProgress>,
     cancel: &'scope Arc<AtomicBool>,
 ) {
@@ -98,7 +111,16 @@ fn walk_dir_task<'scope>(
     };
 
     if handle == INVALID_HANDLE_VALUE {
+        let code = unsafe { GetLastError() };
         progress.errors.fetch_add(1, Ordering::Relaxed);
+        if parent_id == NodeId::ROOT
+            && let Ok(mut slot) = root_error.lock()
+        {
+            *slot = Some(format!(
+                "Cannot open directory {} (Win32 error {code})",
+                dir_path.display()
+            ));
+        }
         return;
     }
 
@@ -180,6 +202,7 @@ fn walk_dir_task<'scope>(
                 name,
                 path: entry_path,
                 is_dir,
+                skip_recurse: is_reparse && (data.dwReserved0 & REPARSE_TAG_NAME_SURROGATE_BIT) != 0,
                 logical_size,
                 allocated_size,
                 mtime_secs,
@@ -189,6 +212,10 @@ fn walk_dir_task<'scope>(
 
         let has_next = unsafe { FindNextFileW(handle, &mut data) != 0 };
         if !has_next {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_NO_MORE_FILES {
+                progress.errors.fetch_add(1, Ordering::Relaxed);
+            }
             break;
         }
     }
@@ -202,7 +229,6 @@ fn walk_dir_task<'scope>(
     let mut subdirs = Vec::new();
     if let Ok(mut tree) = tree_mutex.lock() {
         for item in batch {
-            let skip_recurse = item.flags.contains(NodeFlags::IS_REPARSE);
             let id = tree.add_child(
                 parent_id,
                 &item.name,
@@ -211,7 +237,7 @@ fn walk_dir_task<'scope>(
                 item.mtime_secs,
                 item.flags,
             );
-            if item.is_dir && !skip_recurse {
+            if item.is_dir && !item.skip_recurse {
                 subdirs.push((id, item.path));
             }
         }
@@ -225,6 +251,7 @@ fn walk_dir_task<'scope>(
                 sub_path,
                 cluster_size,
                 tree_mutex,
+                root_error,
                 progress,
                 cancel,
             );

@@ -41,7 +41,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let explainer = if app.settings.show_system_hints {
         app.selected_node
             .or(app.hovered_node)
-            .filter(|id| id.index() < tree.node_count() && !tree.node(*id).is_removed())
+            .filter(|id| tree.is_live(*id))
             .and_then(|id| {
                 let path = tree.full_path(id);
                 explain_item(tree.name(id), &path)
@@ -920,7 +920,24 @@ fn render_drive_picker(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                         .text_color(p.text_primary)
                         .child("Drives & Locations"),
                 )
-                .child(
+                .child(if app.volumes.is_empty() {
+                    div()
+                        .w_full()
+                        .py_6()
+                        .rounded(px(10.0))
+                        .bg(p.card_alt)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(p.text_muted)
+                        .child(if app.is_loading_volumes {
+                            "Detecting drives..."
+                        } else {
+                            "No local drives detected — use Scan Custom Folder below."
+                        })
+                        .into_any_element()
+                } else {
                     div()
                         .w_full()
                         .flex()
@@ -1013,8 +1030,9 @@ fn render_drive_picker(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                             .child("Virtual cloud mount · cache usually on C:"),
                                     )
                                 })
-                        })),
-                )
+                        }))
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .pt_1()

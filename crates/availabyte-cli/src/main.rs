@@ -7,7 +7,9 @@ use availabyte_core::{
     create_snapshot, diff_snapshots, find_duplicates, format_bytes, format_count,
     format_relative_time, format_signed_bytes, list_snapshots, save_snapshot, search_tree,
 };
-use availabyte_platform::{ScanProgress, ScanRequest, is_elevated, list_volumes, scan_path};
+use availabyte_platform::{
+    ScanProgress, ScanRequest, is_elevated, list_volumes, normalize_scan_path, scan_path,
+};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
@@ -93,6 +95,7 @@ struct JsonScanReport {
     files: u64,
     allocated_bytes: u64,
     logical_bytes: u64,
+    errors_count: u64,
     arena_memory_bytes: usize,
     entries: Vec<JsonEntry>,
 }
@@ -146,16 +149,17 @@ fn cmd_drives() -> anyhow::Result<()> {
 }
 
 fn run_scan_with_volumes(path: &Path, prefer_mft: bool) -> anyhow::Result<DiskTree> {
+    let normalized = normalize_scan_path(path);
     let volumes = list_volumes();
-    let norm = path.to_string_lossy().to_ascii_lowercase();
+    let norm_str = normalized.to_string_lossy();
     let matched = volumes.into_iter().find(|v| {
         v.mount_point
             .to_string_lossy()
-            .eq_ignore_ascii_case(&norm)
+            .eq_ignore_ascii_case(norm_str.as_ref())
     });
 
     let req = ScanRequest {
-        path: path.to_path_buf(),
+        path: normalized,
         prefer_mft,
         volume_total_bytes: matched.as_ref().map(|v| v.total_bytes).unwrap_or(0),
         volume_used_bytes: matched.as_ref().map(|v| v.used_bytes).unwrap_or(0),
@@ -198,6 +202,7 @@ fn cmd_scan(
             files: root_node.file_count as u64,
             allocated_bytes: root_node.allocated_size,
             logical_bytes: root_node.logical_size,
+            errors_count: tree.errors_count,
             arena_memory_bytes: tree.approx_memory_bytes(),
             entries: nodes
                 .into_iter()

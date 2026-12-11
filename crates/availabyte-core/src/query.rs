@@ -1,4 +1,5 @@
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -209,20 +210,33 @@ pub fn search_tree_streaming<F>(
         on_batch(tree.children(root));
         return;
     }
+    if !tree.is_live(root) {
+        on_batch(Vec::new());
+        return;
+    }
 
-    let max_emit = limit.saturating_mul(4).max(2000);
+    let cap = limit.max(1);
+    let mut heap: BinaryHeap<Reverse<(u64, u32)>> = BinaryHeap::with_capacity(cap + 1);
     let mut queue = VecDeque::with_capacity(256);
     queue.push_back(root);
 
-    let mut batch = Vec::with_capacity(64);
-    let mut emitted = 0usize;
     let mut visited = 0usize;
-    let mut first_flush = true;
+    let mut dirty = false;
+    let mut emitted_any = false;
     let mut last_flush = Instant::now();
+
+    let emit_snapshot = |heap: &BinaryHeap<Reverse<(u64, u32)>>| -> Vec<NodeId> {
+        let mut items: Vec<(u64, NodeId)> = heap
+            .iter()
+            .map(|&Reverse((sz, raw))| (sz, NodeId(raw)))
+            .collect();
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.0.cmp(&b.1.0)));
+        items.into_iter().map(|(_, id)| id).collect()
+    };
 
     while let Some(id) = queue.pop_front() {
         visited += 1;
-        if visited.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+        if (visited == 1 || visited.is_multiple_of(1024)) && cancel.load(Ordering::Relaxed) {
             return;
         }
 
@@ -232,26 +246,31 @@ pub fn search_tree_streaming<F>(
         }
 
         if id != root && filter.matches(tree, id, metric, now_secs) {
-            batch.push(id);
-            emitted += 1;
-            let flush_len = if first_flush { 20 } else { 64 };
-            let flush_dur = if first_flush {
+            let sz = tree.size_of(id, metric);
+            if heap.len() < cap {
+                heap.push(Reverse((sz, id.0)));
+                dirty = true;
+            } else if let Some(&Reverse((min_sz, _))) = heap.peek()
+                && sz > min_sz
+            {
+                heap.pop();
+                heap.push(Reverse((sz, id.0)));
+                dirty = true;
+            }
+        }
+
+        if dirty {
+            let interval = if !emitted_any {
                 Duration::from_millis(12)
             } else {
-                Duration::from_millis(25)
+                Duration::from_millis(40)
             };
-            if batch.len() >= flush_len || last_flush.elapsed() >= flush_dur {
-                on_batch(std::mem::take(&mut batch));
-                first_flush = false;
+            if (!emitted_any && heap.len() >= cap.min(20)) || last_flush.elapsed() >= interval {
+                on_batch(emit_snapshot(&heap));
+                dirty = false;
+                emitted_any = true;
                 last_flush = Instant::now();
             }
-            if emitted >= max_emit {
-                break;
-            }
-        } else if !batch.is_empty() && last_flush.elapsed() >= Duration::from_millis(15) {
-            on_batch(std::mem::take(&mut batch));
-            first_flush = false;
-            last_flush = Instant::now();
         }
 
         if node.is_dir() {
@@ -263,8 +282,8 @@ pub fn search_tree_streaming<F>(
         }
     }
 
-    if !batch.is_empty() && !cancel.load(Ordering::Relaxed) {
-        on_batch(batch);
+    if (dirty || !emitted_any) && !cancel.load(Ordering::Relaxed) {
+        on_batch(emit_snapshot(&heap));
     }
 }
 
@@ -308,7 +327,7 @@ fn parse_duration_secs(raw: &str) -> Option<i64> {
         "y" | "yr" => 86_400 * 365,
         _ => return None,
     };
-    Some(num * mult)
+    num.checked_mul(mult)
 }
 
 #[cfg(test)]
@@ -382,15 +401,13 @@ mod tests {
             limit: 50,
         };
         search_tree_streaming(&tree, &filter, params, &cancel, |batch| {
-            collected.extend(batch)
+            collected = batch;
         });
         assert_eq!(collected.len(), expected.len());
 
-        let pre_cancelled = AtomicBool::new(true);
-        let mut none_collected = Vec::new();
-        // Force cancellation check across > 1024 nodes
+        // Deep/late large match past 2,500 smaller matches must still appear #1.
         let mut big = DiskTree::new_with_root(PathBuf::from("C:\\"));
-        for i in 0..1200 {
+        for i in 0..2_500 {
             big.add_child(
                 NodeId::ROOT,
                 &format!("file_{i}.mp4"),
@@ -400,7 +417,35 @@ mod tests {
                 NodeFlags::NONE,
             );
         }
+        let deep_dir = big.add_child(NodeId::ROOT, "Deep", 0, 0, now, NodeFlags::IS_DIR);
+        let huge_id = big.add_child(
+            deep_dir,
+            "huge_archive.mp4",
+            100_000_000,
+            100_000_000,
+            now,
+            NodeFlags::NONE,
+        );
         big.finalize();
+
+        let mut top_results = Vec::new();
+        search_tree_streaming(
+            &big,
+            &filter,
+            SearchParams {
+                root: NodeId::ROOT,
+                metric: SizeMetric::Allocated,
+                now_secs: now,
+                limit: 50,
+            },
+            &cancel,
+            |batch| top_results = batch,
+        );
+        assert_eq!(top_results.len(), 50);
+        assert_eq!(top_results[0], huge_id);
+
+        let pre_cancelled = AtomicBool::new(true);
+        let mut none_collected = Vec::new();
         search_tree_streaming(
             &big,
             &filter,
@@ -411,8 +456,14 @@ mod tests {
                 limit: 2000,
             },
             &pre_cancelled,
-            |batch| none_collected.extend(batch),
+            |batch| none_collected = batch,
         );
-        assert!(none_collected.len() < 1200);
+        assert!(none_collected.is_empty());
+    }
+
+    #[test]
+    fn huge_age_filter_does_not_overflow() {
+        let f = QueryFilter::parse("age:>999999999999999y");
+        assert!(f.min_age_secs.is_none());
     }
 }

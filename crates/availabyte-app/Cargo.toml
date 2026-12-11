@@ -18,3 +18,6 @@ availabyte-core.workspace = true
 availabyte-platform.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }

@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -155,8 +156,52 @@ impl AppSettings {
     }
 }
 
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
 pub fn settings_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Availabyte").join("settings.json"))
+}
+
+pub fn crash_log_path() -> Option<PathBuf> {
+    dirs::data_local_dir()
+        .or_else(dirs::config_dir)
+        .map(|d| d.join("Availabyte").join("crash.log"))
+}
+
+pub fn write_file_atomic(path: &Path, contents: &str) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .context("Target path has no parent directory")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_name = format!(
+        ".{}.tmp.{pid}.{seq}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("availabyte")
+    );
+    let tmp_path = parent.join(tmp_name);
+
+    std::fs::write(&tmp_path, contents.as_bytes())
+        .with_context(|| format!("Failed to write temporary file {}", tmp_path.display()))?;
+
+    if let Err(first_err) = std::fs::rename(&tmp_path, path) {
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Err(second_err) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            anyhow::bail!(
+                "Failed to replace {} atomically: {first_err}; retry failed: {second_err}",
+                path.display()
+            );
+        }
+    }
+
+    Ok(())
 }
 
 pub fn load_settings() -> AppSettings {
@@ -173,12 +218,7 @@ pub fn load_settings() -> AppSettings {
 
 pub fn save_settings(settings: &AppSettings) -> anyhow::Result<PathBuf> {
     let path = settings_path().context("Could not determine OS config directory")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create settings directory {}", parent.display()))?;
-    }
     let json = serde_json::to_string_pretty(settings)?;
-    std::fs::write(&path, json)
-        .with_context(|| format!("Failed to write settings to {}", path.display()))?;
+    write_file_atomic(&path, &json)?;
     Ok(path)
 }

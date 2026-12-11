@@ -16,13 +16,17 @@ pub fn scan_path(
     let start = Instant::now();
     progress.set_stage(ScanStage::Walking);
 
-    let mut tree = DiskTree::new_with_root(req.path.clone());
+    let root_path = crate::normalize_scan_path(&req.path);
+    if let Err(e) = std::fs::read_dir(&root_path) {
+        anyhow::bail!("Cannot open directory {}: {e}", root_path.display());
+    }
+
+    let mut tree = DiskTree::new_with_root(root_path.clone());
     tree.volume_total_bytes = req.volume_total_bytes;
     tree.volume_used_bytes = req.volume_used_bytes;
     tree.scan_mode_label = "Parallel Scan".to_string();
 
     let tree_mutex = Mutex::new(tree);
-    let root_path = req.path.clone();
 
     rayon::scope(|s| {
         walk_dir_task(s, NodeId::ROOT, root_path, &tree_mutex, progress, cancel);

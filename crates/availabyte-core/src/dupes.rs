@@ -33,9 +33,12 @@ pub fn find_duplicates(
 ) -> Vec<DuplicateGroup> {
     progress.files_hashed.store(0, Ordering::Relaxed);
     progress.total_candidates.store(0, Ordering::Relaxed);
+    if !tree.is_live(root) {
+        return Vec::new();
+    }
 
-    // Stage 1: Group candidate files by exact logical size.
-    let mut by_size: HashMap<u64, Vec<(NodeId, PathBuf)>> = HashMap::new();
+    // Stage 1: Group candidate node IDs by exact logical size without building paths up front.
+    let mut by_size: HashMap<u64, Vec<NodeId>> = HashMap::new();
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -56,16 +59,16 @@ pub fn find_duplicates(
         if node.is_cloud_only() || node.is_hardlink_deduped() || node.logical_size < min_size {
             continue;
         }
-        by_size
-            .entry(node.logical_size)
-            .or_default()
-            .push((id, tree.full_path(id)));
+        by_size.entry(node.logical_size).or_default().push(id);
     }
 
     let size_candidates: Vec<(u64, NodeId, PathBuf)> = by_size
         .into_iter()
         .filter(|(_, list)| list.len() >= 2)
-        .flat_map(|(sz, list)| list.into_iter().map(move |(id, path)| (sz, id, path)))
+        .flat_map(|(sz, list)| {
+            list.into_iter()
+                .map(move |id| (sz, id, tree.full_path(id)))
+        })
         .collect();
 
     if size_candidates.is_empty() {

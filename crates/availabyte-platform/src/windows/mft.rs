@@ -23,6 +23,7 @@ use crate::{ScanProgress, ScanRequest, ScanStage};
 
 const MFT_ROOT_RECORD: u64 = 5;
 const FIRST_USER_RECORD: u64 = 16;
+const USA_STRIDE: usize = 512;
 
 struct RawHandle(HANDLE);
 impl Drop for RawHandle {
@@ -46,7 +47,6 @@ struct ParsedRecord {
     flags: NodeFlags,
     logical_size: u64,
     allocated_size: u64,
-    links: Vec<ParsedLink>,
 }
 
 pub fn scan_ntfs_mft(
@@ -97,10 +97,13 @@ pub fn scan_ntfs_mft(
     let sector_size = vol_data.BytesPerSector as usize;
     let cluster_size = vol_data.BytesPerCluster as usize;
     let record_size = vol_data.BytesPerFileRecordSegment as usize;
-    if sector_size < 512
+    if sector_size < USA_STRIDE
         || cluster_size < sector_size
-        || !(512..=65_536).contains(&record_size)
+        || !(USA_STRIDE..=65_536).contains(&record_size)
+        || !record_size.is_multiple_of(USA_STRIDE)
         || vol_data.MftStartLcn <= 0
+        || vol_data.TotalClusters <= 0
+        || vol_data.MftValidDataLength <= 0
     {
         anyhow::bail!("Unsupported NTFS geometry");
     }
@@ -111,23 +114,34 @@ pub fn scan_ntfs_mft(
     let mft_start_offset = vol_data.MftStartLcn.saturating_mul(cluster_size as i64);
     read_exact_at(handle.0, mft_start_offset, &mut rec0_buf)
         .context("Failed to read MFT record #0")?;
-    apply_usa_fixup(&mut rec0_buf[..record_size], sector_size)
-        .context("Invalid MFT record #0 USA fixup")?;
+    apply_usa_fixup(&mut rec0_buf[..record_size]).context("Invalid MFT record #0 USA fixup")?;
 
-    let mft_runs = extract_mft_data_runs(&rec0_buf[..record_size])
+    let (mft_runs, has_attr_list) = extract_mft_data_runs(&rec0_buf[..record_size])
         .context("Could not locate $MFT $DATA runs")?;
 
-    let max_mft_bytes = if vol_data.MftValidDataLength > 0 {
-        vol_data.MftValidDataLength as u64
-    } else {
-        u64::MAX
-    };
+    let max_mft_bytes = vol_data.MftValidDataLength as u64;
+    let total_clusters = vol_data.TotalClusters as u64;
+    let mut total_run_bytes: u64 = 0;
+    for &(lcn, clusters) in &mft_runs {
+        if lcn >= 0
+            && (lcn as u64)
+                .checked_add(clusters)
+                .is_none_or(|end| end > total_clusters)
+        {
+            anyhow::bail!("$MFT run exceeds volume cluster bounds");
+        }
+        let run_b = clusters
+            .checked_mul(cluster_size as u64)
+            .context("$MFT run byte size overflow")?;
+        total_run_bytes = total_run_bytes.saturating_add(run_b);
+    }
+    if total_run_bytes < max_mft_bytes {
+        anyhow::bail!(
+            "$MFT runlist covers {total_run_bytes} bytes (< MftValidDataLength {max_mft_bytes}; attr_list={has_attr_list})"
+        );
+    }
 
-    let estimated_records = if vol_data.MftValidDataLength > 0 {
-        ((vol_data.MftValidDataLength as u64) / (record_size as u64)).min(10_000_000) as usize
-    } else {
-        128_000
-    };
+    let estimated_records = (max_mft_bytes / (record_size as u64)).min(10_000_000) as usize;
 
     let mut records: HashMap<u64, ParsedRecord> = HashMap::with_capacity(estimated_records / 2);
     let mut ext_sizes: HashMap<u64, (u64, u64)> = HashMap::new();
@@ -174,7 +188,7 @@ pub fn scan_ntfs_mft(
                 .saturating_add(run_offset) as i64;
             let read_len = read_at(handle.0, disk_offset, &mut io_buf[..to_read])?;
             if read_len == 0 {
-                break;
+                anyhow::bail!("Unexpected EOF reading $MFT at byte offset {disk_offset}");
             }
 
             let usable_len = read_len.min(raw_to_read);
@@ -195,7 +209,7 @@ pub fn scan_ntfs_mft(
                 if (rec_flags & 0x01) == 0 {
                     continue;
                 }
-                if apply_usa_fixup(rec, sector_size).is_err() {
+                if apply_usa_fixup(rec).is_err() {
                     continue;
                 }
 
@@ -212,21 +226,21 @@ pub fn scan_ntfs_mft(
                     continue;
                 }
 
-                if let Some(parsed) = parse_base_record(rec, (rec_flags & 0x02) != 0) {
+                if let Some((parsed, links)) = parse_base_record(rec, (rec_flags & 0x02) != 0) {
                     if parsed.is_dir {
                         dirs_seen += 1;
                     } else {
                         files_seen += 1;
                     }
                     if rec_id != MFT_ROOT_RECORD {
-                        for (link_idx, link) in parsed.links.iter().enumerate() {
+                        for (link_idx, link) in links.into_iter().enumerate() {
                             if link.parent_ref == rec_id {
                                 continue;
                             }
                             dir_children
                                 .entry(link.parent_ref)
                                 .or_default()
-                                .push((rec_id, link.name.clone(), link_idx > 0));
+                                .push((rec_id, link.name, link_idx > 0));
                         }
                     }
                     records.insert(rec_id, parsed);
@@ -298,9 +312,20 @@ pub fn scan_ntfs_mft(
     Ok(tree)
 }
 
-fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
+fn record_used_slice(rec: &[u8]) -> Option<(usize, &[u8])> {
+    if rec.len() < 42 {
+        return None;
+    }
     let first_attr = u16::from_le_bytes([rec[20], rec[21]]) as usize;
-    let mut off = first_attr;
+    let bytes_in_use = u32::from_le_bytes(rec.get(24..28)?.try_into().ok()?) as usize;
+    if first_attr < 42 || bytes_in_use > rec.len() || first_attr >= bytes_in_use {
+        return None;
+    }
+    Some((first_attr, &rec[..bytes_in_use]))
+}
+
+fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<(ParsedRecord, Vec<ParsedLink>)> {
+    let (mut off, bounded) = record_used_slice(rec)?;
 
     let mut mtime_secs = 0i64;
     let mut dos_attrs = 0u32;
@@ -308,16 +333,19 @@ fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
     let mut logical_size = 0u64;
     let mut allocated_size = 0u64;
 
-    while off + 16 <= rec.len() {
-        let attr_type = u32::from_le_bytes(rec[off..off + 4].try_into().ok()?);
+    while off.checked_add(16).is_some_and(|end| end <= bounded.len()) {
+        let attr_type = u32::from_le_bytes(bounded[off..off + 4].try_into().ok()?);
         if attr_type == 0xFFFF_FFFF {
             break;
         }
-        let attr_len = u32::from_le_bytes(rec[off + 4..off + 8].try_into().ok()?) as usize;
-        if attr_len < 16 || off + attr_len > rec.len() {
+        let attr_len = u32::from_le_bytes(bounded[off + 4..off + 8].try_into().ok()?) as usize;
+        let Some(attr_end) = off.checked_add(attr_len) else {
+            break;
+        };
+        if attr_len < 16 || attr_end > bounded.len() {
             break;
         }
-        let attr = &rec[off..off + attr_len];
+        let attr = &bounded[off..attr_end];
         let non_resident = attr[8];
         let name_len = attr[9];
 
@@ -326,7 +354,11 @@ fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
             0x10 if non_resident == 0 && attr.len() >= 24 => {
                 let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
                 let val_len = u32::from_le_bytes([attr[16], attr[17], attr[18], attr[19]]) as usize;
-                if val_off + val_len <= attr.len() && val_len >= 36 {
+                if val_off
+                    .checked_add(val_len)
+                    .is_some_and(|end| end <= attr.len())
+                    && val_len >= 36
+                {
                     let payload = &attr[val_off..val_off + val_len];
                     let mtime_raw = u64::from_le_bytes(payload[8..16].try_into().ok()?);
                     mtime_secs = filetime_to_unix_secs(FILETIME {
@@ -340,14 +372,21 @@ fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
             0x30 if non_resident == 0 && attr.len() >= 24 => {
                 let val_off = u16::from_le_bytes([attr[20], attr[21]]) as usize;
                 let val_len = u32::from_le_bytes([attr[16], attr[17], attr[18], attr[19]]) as usize;
-                if val_off + val_len <= attr.len() && val_len >= 66 {
+                if val_off
+                    .checked_add(val_len)
+                    .is_some_and(|end| end <= attr.len())
+                    && val_len >= 66
+                {
                     let payload = &attr[val_off..val_off + val_len];
                     let parent_ref =
                         u64::from_le_bytes(payload[0..8].try_into().ok()?) & 0x0000_FFFF_FFFF_FFFF;
                     let name_chars = payload[64] as usize;
                     let namespace = payload[65];
                     let utf16_bytes = name_chars * 2;
-                    if 66 + utf16_bytes <= payload.len() {
+                    if 66usize
+                        .checked_add(utf16_bytes)
+                        .is_some_and(|end| end <= payload.len())
+                    {
                         let units: Vec<u16> = payload[66..66 + utf16_bytes]
                             .as_chunks::<2>()
                             .0
@@ -374,7 +413,7 @@ fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
             _ => {}
         }
 
-        off += attr_len;
+        off = attr_end;
     }
 
     if links.is_empty() {
@@ -383,13 +422,14 @@ fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
 
     // Deduplicate Win32 + DOS 8.3 short name pairs on the same parent directory:
     // Prefer Win32/POSIX/Win32&DOS (namespace != 2) over DOS-only (namespace == 2).
+    let has_long_for_parent = |parent: u64| -> bool {
+        links
+            .iter()
+            .any(|other| other.namespace != 2 && other.parent_ref == parent)
+    };
     let mut filtered_links: Vec<ParsedLink> = Vec::with_capacity(links.len());
     for link in &links {
-        if link.namespace == 2
-            && links
-                .iter()
-                .any(|other| other.namespace != 2 && other.parent_ref == link.parent_ref)
-        {
+        if link.namespace == 2 && has_long_for_parent(link.parent_ref) {
             continue;
         }
         filtered_links.push(link.clone());
@@ -424,44 +464,50 @@ fn parse_base_record(rec: &[u8], is_dir: bool) -> Option<ParsedRecord> {
         allocated_size = 0;
     }
 
-    Some(ParsedRecord {
-        is_dir,
-        mtime_secs,
-        flags,
-        logical_size,
-        allocated_size,
-        links: filtered_links,
-    })
+    Some((
+        ParsedRecord {
+            is_dir,
+            mtime_secs,
+            flags,
+            logical_size,
+            allocated_size,
+        },
+        filtered_links,
+    ))
 }
 
 fn parse_extension_data_sizes(rec: &[u8]) -> (u64, u64) {
-    let first_attr = u16::from_le_bytes([rec[20], rec[21]]) as usize;
-    let mut off = first_attr;
+    let Some((mut off, bounded)) = record_used_slice(rec) else {
+        return (0, 0);
+    };
     let mut logical = 0u64;
     let mut alloc = 0u64;
 
-    while off + 16 <= rec.len() {
-        let Ok(t_bytes) = rec[off..off + 4].try_into() else {
+    while off.checked_add(16).is_some_and(|end| end <= bounded.len()) {
+        let Ok(t_bytes) = bounded[off..off + 4].try_into() else {
             break;
         };
         let attr_type = u32::from_le_bytes(t_bytes);
         if attr_type == 0xFFFF_FFFF {
             break;
         }
-        let Ok(len_bytes) = rec[off + 4..off + 8].try_into() else {
+        let Ok(len_bytes) = bounded[off + 4..off + 8].try_into() else {
             break;
         };
         let attr_len = u32::from_le_bytes(len_bytes) as usize;
-        if attr_len < 16 || off + attr_len > rec.len() {
+        let Some(attr_end) = off.checked_add(attr_len) else {
+            break;
+        };
+        if attr_len < 16 || attr_end > bounded.len() {
             break;
         }
-        let attr = &rec[off..off + attr_len];
+        let attr = &bounded[off..attr_end];
         if attr_type == 0x80 && attr[9] == 0 {
             let (l, a) = parse_data_attr_sizes(attr);
             logical = logical.saturating_add(l);
             alloc = alloc.saturating_add(a);
         }
-        off += attr_len;
+        off = attr_end;
     }
 
     (logical, alloc)
@@ -481,11 +527,11 @@ fn parse_data_attr_sizes(attr: &[u8]) -> (u64, u64) {
         return (0, 0);
     }
     let attr_flags = u16::from_le_bytes([attr[12], attr[13]]);
-    let comp_unit = u16::from_le_bytes([attr[34], attr[35]]);
+    let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
     let alloc_size = u64::from_le_bytes(attr[40..48].try_into().unwrap());
     let real_size = u64::from_le_bytes(attr[48..56].try_into().unwrap());
 
-    let effective_alloc = if (attr_flags & 0x8001) != 0 && comp_unit > 0 && attr.len() >= 72 {
+    let effective_alloc = if (attr_flags & 0x8001) != 0 && runs_off >= 72 && attr.len() >= 72 {
         u64::from_le_bytes(attr[64..72].try_into().unwrap())
     } else {
         alloc_size
@@ -494,50 +540,61 @@ fn parse_data_attr_sizes(attr: &[u8]) -> (u64, u64) {
     (real_size, effective_alloc)
 }
 
-fn extract_mft_data_runs(rec0: &[u8]) -> anyhow::Result<Vec<(i64, u64)>> {
-    if &rec0[0..4] != b"FILE" {
+fn extract_mft_data_runs(rec0: &[u8]) -> anyhow::Result<(Vec<(i64, u64)>, bool)> {
+    if rec0.len() < 42 || &rec0[0..4] != b"FILE" {
         anyhow::bail!("MFT record #0 missing FILE signature");
     }
-    let first_attr = u16::from_le_bytes([rec0[20], rec0[21]]) as usize;
-    let mut off = first_attr;
-    while off + 16 <= rec0.len() {
-        let attr_type = u32::from_le_bytes(rec0[off..off + 4].try_into()?);
+    let (mut off, bounded) =
+        record_used_slice(rec0).context("Invalid MFT record #0 header bounds")?;
+    let mut runs_result: Option<Vec<(i64, u64)>> = None;
+    let mut has_attr_list = false;
+
+    while off.checked_add(16).is_some_and(|end| end <= bounded.len()) {
+        let attr_type = u32::from_le_bytes(bounded[off..off + 4].try_into()?);
         if attr_type == 0xFFFF_FFFF {
             break;
         }
-        let attr_len = u32::from_le_bytes(rec0[off + 4..off + 8].try_into()?) as usize;
-        if attr_len < 16 || off + attr_len > rec0.len() {
-            break;
+        let attr_len = u32::from_le_bytes(bounded[off + 4..off + 8].try_into()?) as usize;
+        let Some(attr_end) = off.checked_add(attr_len) else {
+            anyhow::bail!("MFT attribute length overflow");
+        };
+        if attr_len < 16 || attr_end > bounded.len() {
+            anyhow::bail!("MFT attribute extends beyond used record length");
         }
-        let attr = &rec0[off..off + attr_len];
-        if attr_type == 0x80 && attr[8] == 1 && attr[9] == 0 && attr.len() >= 34 {
+        let attr = &bounded[off..attr_end];
+        if attr_type == 0x20 {
+            has_attr_list = true;
+        } else if attr_type == 0x80 && attr[8] == 1 && attr[9] == 0 && attr.len() >= 34 {
             let runs_off = u16::from_le_bytes([attr[32], attr[33]]) as usize;
             if runs_off < attr.len() {
-                return Ok(parse_data_runs(&attr[runs_off..]));
+                runs_result = Some(parse_data_runs(&attr[runs_off..])?);
             }
         }
-        off += attr_len;
+        off = attr_end;
     }
-    anyhow::bail!("No non-resident $DATA attribute in MFT record #0")
+
+    let runs = runs_result.context("No non-resident $DATA attribute in MFT record #0")?;
+    Ok((runs, has_attr_list))
 }
 
-pub fn apply_usa_fixup(rec: &mut [u8], sector_size: usize) -> anyhow::Result<()> {
-    if rec.len() < 8 || sector_size < 512 {
-        anyhow::bail!("Record or sector size too small");
+pub fn apply_usa_fixup(rec: &mut [u8]) -> anyhow::Result<()> {
+    if rec.len() < USA_STRIDE || !rec.len().is_multiple_of(USA_STRIDE) {
+        anyhow::bail!("Unsupported MFT record size {}", rec.len());
     }
     let usa_offset = u16::from_le_bytes([rec[4], rec[5]]) as usize;
     let usa_count = u16::from_le_bytes([rec[6], rec[7]]) as usize;
-    if usa_count < 2 || usa_offset + usa_count * 2 > rec.len() {
-        anyhow::bail!("Invalid USA header bounds");
+    let expected_count = (rec.len() / USA_STRIDE) + 1;
+    let usa_end = usa_count
+        .checked_mul(2)
+        .and_then(|bytes| usa_offset.checked_add(bytes));
+    if usa_count != expected_count || usa_end.is_none_or(|end| end > rec.len()) {
+        anyhow::bail!("Invalid USA header bounds: count={usa_count}, expected={expected_count}");
     }
     let usn = [rec[usa_offset], rec[usa_offset + 1]];
     for i in 1..usa_count {
-        let sector_end = i * sector_size;
-        if sector_end > rec.len() {
-            break;
-        }
+        let sector_end = i * USA_STRIDE;
         if rec[sector_end - 2] != usn[0] || rec[sector_end - 1] != usn[1] {
-            anyhow::bail!("USA sequence number mismatch at sector {i}");
+            anyhow::bail!("USA sequence number mismatch at stride {i}");
         }
         rec[sector_end - 2] = rec[usa_offset + i * 2];
         rec[sector_end - 1] = rec[usa_offset + i * 2 + 1];
@@ -545,7 +602,7 @@ pub fn apply_usa_fixup(rec: &mut [u8], sector_size: usize) -> anyhow::Result<()>
     Ok(())
 }
 
-pub fn parse_data_runs(bytes: &[u8]) -> Vec<(i64, u64)> {
+pub fn parse_data_runs(bytes: &[u8]) -> anyhow::Result<Vec<(i64, u64)>> {
     let mut runs = Vec::new();
     let mut idx = 0usize;
     let mut current_lcn: i64 = 0;
@@ -558,13 +615,22 @@ pub fn parse_data_runs(bytes: &[u8]) -> Vec<(i64, u64)> {
         }
         let len_size = (header & 0x0F) as usize;
         let off_size = ((header >> 4) & 0x0F) as usize;
-        if len_size == 0 || len_size > 8 || off_size > 8 || idx + len_size + off_size > bytes.len() {
-            break;
+        let Some(entry_end) = len_size
+            .checked_add(off_size)
+            .and_then(|sz| idx.checked_add(sz))
+        else {
+            anyhow::bail!("Corrupt NTFS mapping pair length");
+        };
+        if len_size == 0 || len_size > 8 || off_size > 8 || entry_end > bytes.len() {
+            anyhow::bail!("Truncated or malformed NTFS data run");
         }
 
         let mut cluster_count = 0u64;
         for i in 0..len_size {
             cluster_count |= (bytes[idx + i] as u64) << (8 * i);
+        }
+        if cluster_count == 0 {
+            anyhow::bail!("Zero-length NTFS data run");
         }
         idx += len_size;
 
@@ -582,12 +648,15 @@ pub fn parse_data_runs(bytes: &[u8]) -> Vec<(i64, u64)> {
                 raw_off |= !0i64 << shift;
             }
             idx += off_size;
-            current_lcn = current_lcn.saturating_add(raw_off);
+            current_lcn = current_lcn
+                .checked_add(raw_off)
+                .filter(|&v| v >= 0)
+                .context("NTFS data run LCN out of bounds")?;
             runs.push((current_lcn, cluster_count));
         }
     }
 
-    runs
+    Ok(runs)
 }
 
 fn read_exact_at(handle: HANDLE, offset: i64, buf: &mut [u8]) -> anyhow::Result<()> {
@@ -655,8 +724,11 @@ mod tests {
         // Run 2: len_size=1 (0x08 clusters), off_size=1 (-0x10 = 0xF0)
         // Terminator: 0x00
         let raw = [0x21, 0x10, 0x00, 0x10, 0x11, 0x08, 0xF0, 0x00];
-        let runs = parse_data_runs(&raw);
+        let runs = parse_data_runs(&raw).unwrap();
         assert_eq!(runs, vec![(0x1000, 0x10), (0x0FF0, 0x08)]);
+
+        let malformed = [0x21, 0x10, 0x00]; // truncated offset
+        assert!(parse_data_runs(&malformed).is_err());
     }
 
     #[test]
@@ -672,8 +744,37 @@ mod tests {
         rec[510..512].copy_from_slice(&[0xAA, 0xBB]);
         rec[1022..1024].copy_from_slice(&[0xAA, 0xBB]);
 
-        apply_usa_fixup(&mut rec, 512).unwrap();
+        apply_usa_fixup(&mut rec).unwrap();
         assert_eq!(&rec[510..512], &[0x11, 0x22]);
         assert_eq!(&rec[1022..1024], &[0x33, 0x44]);
+    }
+
+    #[test]
+    fn usa_fixup_handles_4k_records_with_512b_stride_and_rejects_short_count() {
+        let mut rec = vec![0u8; 4096];
+        rec[0..4].copy_from_slice(b"FILE");
+        rec[4..6].copy_from_slice(&48u16.to_le_bytes());
+        rec[6..8].copy_from_slice(&9u16.to_le_bytes()); // usn + 8 x 512B strides
+        rec[48..50].copy_from_slice(&[0xCC, 0xDD]);
+        for stride in 1..=8usize {
+            let saved = [stride as u8, 0xEE];
+            rec[48 + stride * 2..48 + stride * 2 + 2].copy_from_slice(&saved);
+            let end = stride * 512;
+            rec[end - 2..end].copy_from_slice(&[0xCC, 0xDD]);
+        }
+
+        apply_usa_fixup(&mut rec).unwrap();
+        for stride in 1..=8usize {
+            let end = stride * 512;
+            assert_eq!(&rec[end - 2..end], &[stride as u8, 0xEE]);
+        }
+
+        let mut bad = vec![0u8; 1024];
+        bad[0..4].copy_from_slice(b"FILE");
+        bad[4..6].copy_from_slice(&48u16.to_le_bytes());
+        bad[6..8].copy_from_slice(&2u16.to_le_bytes()); // invalid: expects 3
+        bad[48..50].copy_from_slice(&[0xAA, 0xBB]);
+        bad[510..512].copy_from_slice(&[0xAA, 0xBB]);
+        assert!(apply_usa_fixup(&mut bad).is_err());
     }
 }

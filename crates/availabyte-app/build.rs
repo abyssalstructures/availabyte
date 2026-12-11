@@ -5,7 +5,9 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/availabyte.rc");
     println!("cargo:rerun-if-changed=assets/availabyte.ico");
 
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
         return;
     }
 
@@ -15,16 +17,24 @@ fn main() {
     let assets_dir = manifest_dir.join("assets");
     let out_res = out_dir.join("availabyte.res");
 
-    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("x86_64") => "x64",
-        Ok("aarch64") => "arm64",
-        Ok("x86") => "x86",
-        other => panic!("Unsupported Windows architecture for resource compiler: {other:?}"),
+    let host_arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        other => {
+            println!(
+                "cargo:warning=Unsupported host architecture {other} for rc.exe; skipping icon"
+            );
+            return;
+        }
     };
 
-    let rc_exe = find_rc_exe(arch).unwrap_or_else(|| {
-        panic!("Could not locate Windows SDK rc.exe for architecture {arch} on PATH or in Windows Kits")
-    });
+    let Some(rc_exe) = find_rc_exe(host_arch) else {
+        println!(
+            "cargo:warning=Windows SDK rc.exe not found for host {host_arch}; skipping application icon embedding"
+        );
+        return;
+    };
 
     let output = Command::new(&rc_exe)
         .current_dir(&assets_dir)

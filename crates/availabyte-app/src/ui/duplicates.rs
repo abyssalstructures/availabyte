@@ -21,7 +21,26 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
             .into_any_element();
     };
 
-    let total_reclaimable: u64 = app.dupe_groups.iter().map(|g| g.reclaimable_bytes).sum();
+    let live_groups: Vec<_> = app
+        .dupe_groups
+        .iter()
+        .filter_map(|g| {
+            let live_nodes: Vec<_> = g
+                .nodes
+                .iter()
+                .copied()
+                .filter(|&nid| tree.is_live(nid))
+                .collect();
+            if live_nodes.len() >= 2 {
+                let live_reclaimable = g.file_size.saturating_mul((live_nodes.len() - 1) as u64);
+                Some((g, live_nodes, live_reclaimable))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let live_group_count = live_groups.len();
+    let total_reclaimable: u64 = live_groups.iter().map(|(_, _, r)| *r).sum();
     let hashed = app.dupe_progress.files_hashed.load(Ordering::Relaxed);
     let total_cand = app.dupe_progress.total_candidates.load(Ordering::Relaxed);
 
@@ -76,11 +95,11 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                 .flex()
                                 .items_center()
                                 .gap_3()
-                                .when(!app.dupe_groups.is_empty(), |d| {
+                                .when(live_group_count > 0, |d| {
                                     d.child(pill_badge(
                                         format!(
                                             "{} groups · {} reclaimable",
-                                            app.dupe_groups.len(),
+                                            live_group_count,
                                             format_bytes(total_reclaimable)
                                         ),
                                         p.warning_soft,
@@ -123,7 +142,7 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                 ),
                         ),
                 )
-                .when(app.dupe_groups.is_empty() && !app.is_finding_dupes, |this| {
+                .when(live_group_count == 0 && !app.is_finding_dupes, |this| {
                     this.child(
                         card_container(p)
                             .p_6()
@@ -135,8 +154,8 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                             .child("Click \"Scan for Duplicates\" above to check the current folder/drive for identical files."),
                     )
                 })
-                .children(app.dupe_groups.iter().take(200).enumerate().map(|(g_idx, group)| {
-                    let extras: Vec<_> = group.nodes.iter().copied().skip(1).collect();
+                .children(live_groups.into_iter().take(200).enumerate().map(|(g_idx, (group, live_nodes, live_reclaimable))| {
+                    let extras: Vec<_> = live_nodes.iter().copied().skip(1).collect();
                     card_container(p)
                         .p_4()
                         .flex()
@@ -163,12 +182,12 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                                 )),
                                         )
                                         .child(pill_badge(
-                                            format!("{} copies", group.nodes.len()),
+                                            format!("{} copies", live_nodes.len()),
                                             p.card_alt,
                                             p.text_secondary,
                                         ))
                                         .child(pill_badge(
-                                            format!("Save {}", format_bytes(group.reclaimable_bytes)),
+                                            format!("Save {}", format_bytes(live_reclaimable)),
                                             p.success_soft,
                                             p.success,
                                         ))
@@ -202,10 +221,10 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                         .child("Stage Extras (Keep Newest)"),
                                 ),
                         )
-                        .children(group.nodes.iter().enumerate().map(|(n_idx, &nid)| {
+                        .children(live_nodes.into_iter().enumerate().map(|(n_idx, nid)| {
                             let path_str = tree.full_path(nid).to_string_lossy().into_owned();
                             let staged = app.staged_nodes.contains(&nid);
-                            let uid = g_idx * 100 + n_idx;
+                            let uid = (g_idx << 20) | (n_idx & 0xF_FFFF);
 
                             div()
                                 .id(("dupe-item", uid))

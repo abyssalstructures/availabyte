@@ -15,16 +15,19 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
     let metric = app.settings.size_metric;
     let hovered = app.hovered_node;
     let current_root = app.current_root;
+    let tree_gen = app.tree_generation;
     let bounds_cell = app.treemap_bounds.clone();
     let bounds_hover = bounds_cell.clone();
     let bounds_click = bounds_cell.clone();
 
+    let cache = app.treemap_cache.clone();
+    let cache_prepaint = cache.clone();
+    let cache_hover = cache.clone();
+    let cache_click = cache;
     let tree_for_prepaint = tree.clone();
-    let tree_for_hover = tree.clone();
-    let tree_for_click = tree.clone();
 
     let hover_banner = hovered
-        .filter(|id| id.index() < tree.node_count() && !tree.node(*id).is_removed())
+        .filter(|id| tree.is_live(*id))
         .map(|id| {
             format!(
                 "{} · {} ({})",
@@ -55,7 +58,24 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                             bounds_cell.set(bounds);
                             let w = f32::from(bounds.size.width).max(16.0);
                             let h = f32::from(bounds.size.height).max(16.0);
-                            compute_treemap(&tree_for_prepaint, current_root, metric, w, h)
+                            let w_u32 = w.round().max(0.0) as u32;
+                            let h_u32 = h.round().max(0.0) as u32;
+                            let mut guard = cache_prepaint.borrow_mut();
+                            if guard.tree_gen != tree_gen
+                                || guard.root != current_root
+                                || guard.metric != metric
+                                || guard.width != w_u32
+                                || guard.height != h_u32
+                            {
+                                guard.tree_gen = tree_gen;
+                                guard.root = current_root;
+                                guard.metric = metric;
+                                guard.width = w_u32;
+                                guard.height = h_u32;
+                                guard.rects =
+                                    compute_treemap(&tree_for_prepaint, current_root, metric, w, h);
+                            }
+                            guard.rects.clone()
                         },
                         move |bounds, rects, window, _| {
                             for rect in rects {
@@ -92,11 +112,7 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                     let b = bounds_hover.get();
                     let lx = f32::from(ev.position.x - b.origin.x);
                     let ly = f32::from(ev.position.y - b.origin.y);
-                    let w = f32::from(b.size.width);
-                    let h = f32::from(b.size.height);
-                    let live_rects =
-                        compute_treemap(&tree_for_hover, this.current_root, metric, w, h);
-                    let next = hit_test_treemap(&live_rects, lx, ly);
+                    let next = hit_test_treemap(&cache_hover.borrow().rects, lx, ly);
                     if this.hovered_node != next {
                         this.hovered_node = next;
                         cx.notify();
@@ -108,11 +124,7 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                         let b = bounds_click.get();
                         let lx = f32::from(ev.position.x - b.origin.x);
                         let ly = f32::from(ev.position.y - b.origin.y);
-                        let w = f32::from(b.size.width);
-                        let h = f32::from(b.size.height);
-                        let live_rects =
-                            compute_treemap(&tree_for_click, this.current_root, metric, w, h);
-                        if let Some(id) = hit_test_treemap(&live_rects, lx, ly) {
+                        if let Some(id) = hit_test_treemap(&cache_click.borrow().rects, lx, ly) {
                             this.drill_into(id, cx);
                         }
                     }),

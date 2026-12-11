@@ -76,7 +76,11 @@ pub fn render_staging_bar(
                         this.request_trash_staged(cx);
                     }),
                 )
-                .child("Move to Recycle Bin"),
+                .child(if app.is_trashing {
+                    "Moving to Recycle Bin..."
+                } else {
+                    "Move to Recycle Bin"
+                }),
         )
 }
 
@@ -86,19 +90,44 @@ pub fn render_confirm_modal(
 ) -> impl IntoElement {
     let p = app.palette();
     let (count, bytes) = app.staged_summary();
+    let staged_ids = app.coalesced_staged_nodes();
+    let preview_paths: Vec<String> = app
+        .tree
+        .as_ref()
+        .map(|tree| {
+            staged_ids
+                .iter()
+                .take(8)
+                .map(|&id| tree.full_path(id).to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let remaining = staged_ids.len().saturating_sub(preview_paths.len());
 
     div()
         .id("trash-confirm-backdrop")
+        .occlude()
         .absolute()
         .inset_0()
         .bg(rgba(0x00000099))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.confirm_trash_open = false;
+                cx.notify();
+            }),
+        )
         .flex()
         .items_center()
         .justify_center()
         .child(
             card_container(p)
-                .w(px(440.0))
+                .id("trash-confirm-card")
+                .w(px(480.0))
                 .p_6()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .flex()
                 .flex_col()
                 .gap_4()
@@ -113,6 +142,36 @@ pub fn render_confirm_modal(
                     "{count} item(s) totaling {} will be moved to your OS Recycle Bin. You can restore them from Recycle Bin if needed.",
                     format_bytes(bytes)
                 )))
+                .when(!preview_paths.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .p_3()
+                            .rounded(px(8.0))
+                            .bg(p.card_alt)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .children(preview_paths.into_iter().map(|path| {
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_secondary)
+                                    .truncate()
+                                    .child(path)
+                            }))
+                            .when(remaining > 0, |d| {
+                                d.child(
+                                    div()
+                                        .pt_1()
+                                        .text_xs()
+                                        .text_color(p.text_muted)
+                                        .child(format!("… and {remaining} more item(s)")),
+                                )
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .flex()

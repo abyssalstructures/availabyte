@@ -4,11 +4,39 @@ mod state;
 mod theme;
 mod ui;
 
+use std::io::Write;
+
+use availabyte_core::{crash_log_path, format::unix_now_secs};
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use state::AvailabyteApp;
 
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(log_path) = crash_log_path() {
+            if let Some(parent) = log_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
+                let ts = unix_now_secs();
+                let loc = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "<unknown>".to_string());
+                let _ = writeln!(file, "[{ts}] PANIC at {loc}: {info}");
+            }
+        }
+        prev(info);
+    }));
+}
+
 fn main() {
+    install_panic_hook();
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1380.0), px(880.0)), cx);
         cx.open_window(

@@ -1,11 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::config::write_file_atomic;
 use crate::format::unix_now_secs;
 use crate::tree::{DiskTree, NodeId};
+
+static SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -69,7 +74,12 @@ pub fn create_snapshot(tree: &DiskTree) -> Snapshot {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let id = format!("snap_{slug}_{now}");
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let id = format!("snap_{slug}_{millis}_{seq}");
 
     Snapshot {
         id,
@@ -90,12 +100,9 @@ pub fn snapshots_dir() -> Option<PathBuf> {
 
 pub fn save_snapshot(snap: &Snapshot) -> anyhow::Result<PathBuf> {
     let dir = snapshots_dir().context("Could not determine OS data directory for snapshots")?;
-    std::fs::create_dir_all(&dir)
-        .with_context(|| format!("Failed to create snapshots directory {}", dir.display()))?;
     let path = dir.join(format!("{}.json", snap.id));
     let json = serde_json::to_string_pretty(snap)?;
-    std::fs::write(&path, json)
-        .with_context(|| format!("Failed to write snapshot to {}", path.display()))?;
+    write_file_atomic(&path, &json)?;
     Ok(path)
 }
 
@@ -184,5 +191,8 @@ mod tests {
         assert_eq!(diff.entries.len(), 1);
         assert_eq!(diff.entries[0].rel_path, "Logs");
         assert_eq!(diff.entries[0].delta_bytes, 3_000_000);
+
+        let s3 = create_snapshot(&t2);
+        assert_ne!(s2.id, s3.id);
     }
 }

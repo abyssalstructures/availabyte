@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -9,23 +9,26 @@ use std::time::{Duration, Instant};
 use availabyte_core::{
     AppSettings, DEFAULT_OVERVIEW_TOP_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DEFAULT_SUGGESTIONS_WIDTH,
     DiskTree, DuplicateGroup, DuplicateProgress, InsightGroup, NodeId, QueryFilter, ScanEnginePref,
-    SearchParams, Snapshot, SnapshotDiff, SunburstArc, ThemeMode, TreemapRect, VizMode,
-    analyze_insights, compute_sunburst, compute_treemap, create_snapshot, diff_snapshots,
-    find_duplicates, format_bytes, list_snapshots, load_settings, save_settings, save_snapshot,
+    SearchParams, SizeMetric, Snapshot, SnapshotDiff, SunburstArc, ThemeMode, TreemapRect, VizMode,
+    analyze_insights, compute_sunburst, create_snapshot, diff_snapshots, find_duplicates,
+    format_bytes, list_snapshots, load_settings, save_settings, save_snapshot,
     search_tree_streaming,
 };
 use availabyte_platform::{
-    ScanProgress, ScanRequest, VolumeInfo, is_elevated, list_volumes, move_to_trash, pick_folder,
-    relaunch_elevated, reveal_in_file_manager, scan_path,
+    ScanProgress, ScanRequest, VolumeInfo, is_elevated, list_volumes, move_to_trash,
+    normalize_scan_path, relaunch_elevated, scan_path,
 };
 use gpui::{
-    Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Point, Render,
-    ScrollHandle, UniformListScrollHandle, Window, div, point, prelude::*, px,
+    Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, PathPromptOptions,
+    Pixels, Point, Render, ScrollHandle, UniformListScrollHandle, Window, div, point, prelude::*,
+    px,
 };
 
 use crate::theme::ThemePalette;
 use crate::ui;
 use crate::ui::scrollbar::{ActiveScrollbarDrag, apply_scrollbar_pointer};
+
+const MAX_CACHED_SCANS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -50,15 +53,48 @@ pub struct ActiveResize {
     pub start_value: f32,
 }
 
+#[derive(Clone)]
+pub struct CachedScan {
+    pub tree: Arc<DiskTree>,
+    pub insights: Vec<InsightGroup>,
+    pub insights_metric: SizeMetric,
+    pub last_used: u64,
+}
+
+pub struct TreemapCache {
+    pub tree_gen: u64,
+    pub root: NodeId,
+    pub metric: SizeMetric,
+    pub width: u32,
+    pub height: u32,
+    pub rects: Vec<TreemapRect>,
+}
+
+impl Default for TreemapCache {
+    fn default() -> Self {
+        Self {
+            tree_gen: 0,
+            root: NodeId::NONE,
+            metric: SizeMetric::Allocated,
+            width: 0,
+            height: 0,
+            rects: Vec::new(),
+        }
+    }
+}
+
 pub struct AvailabyteApp {
     pub volumes: Vec<VolumeInfo>,
+    pub is_loading_volumes: bool,
     pub is_elevated: bool,
     pub is_elevating: bool,
     pub active_tab: NavTab,
     pub viz_mode: VizMode,
 
     pub tree: Option<Arc<DiskTree>>,
-    pub cached_scans: HashMap<PathBuf, Arc<DiskTree>>,
+    pub cached_scans: HashMap<PathBuf, CachedScan>,
+    pub cache_clock: u64,
+    pub tree_generation: u64,
     pub active_target: Option<PathBuf>,
     pub current_root: NodeId,
     pub hovered_node: Option<NodeId>,
@@ -67,22 +103,25 @@ pub struct AvailabyteApp {
     pub search_query: String,
     pub search_focused: bool,
     pub root_focus_handle: FocusHandle,
-    pub filtered_nodes: Vec<NodeId>,
+    pub filtered_nodes: Arc<Vec<NodeId>>,
     pub search_cancel: Arc<AtomicBool>,
     pub search_generation: u64,
     pub is_searching_tree: bool,
 
     pub staged_nodes: HashSet<NodeId>,
     pub confirm_trash_open: bool,
+    pub is_trashing: bool,
     pub status_toast: Option<String>,
 
     pub insights: Vec<InsightGroup>,
+    pub insights_generation: u64,
     pub expanded_insight: Option<usize>,
 
     pub dupe_groups: Vec<DuplicateGroup>,
     pub is_finding_dupes: bool,
     pub dupe_progress: Arc<DuplicateProgress>,
     pub dupe_cancel: Arc<AtomicBool>,
+    pub dupe_generation: u64,
 
     pub is_scanning: bool,
     pub scanning_label: String,
@@ -103,9 +142,9 @@ pub struct AvailabyteApp {
 
     // Cached geometry for GPU canvas hit testing
     pub sunburst_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub sunburst_arcs: Vec<SunburstArc>,
+    pub sunburst_arcs: Arc<Vec<SunburstArc>>,
     pub treemap_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub treemap_rects: Vec<TreemapRect>,
+    pub treemap_cache: Rc<RefCell<TreemapCache>>,
 
     pub drives_scroll: ScrollHandle,
     pub suggestions_scroll: ScrollHandle,
@@ -126,19 +165,55 @@ impl AvailabyteApp {
         let root_focus_handle = cx.focus_handle();
         window.focus(&root_focus_handle, cx);
 
-        let volumes = list_volumes();
         let is_elevated = is_elevated();
-        let snapshots = list_snapshots();
         let default_viz = settings.default_viz;
 
+        let (init_tx, init_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let volumes = list_volumes();
+            let snapshots = list_snapshots();
+            let _ = init_tx.send((volumes, snapshots));
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                match init_rx.try_recv() {
+                    Ok((volumes, snapshots)) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.volumes = volumes;
+                            app.snapshots = snapshots;
+                            app.is_loading_volumes = false;
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.is_loading_volumes = false;
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        })
+        .detach();
+
         Self {
-            volumes,
+            volumes: Vec::new(),
+            is_loading_volumes: true,
             is_elevated,
             is_elevating: false,
             active_tab: NavTab::Overview,
             viz_mode: default_viz,
             tree: None,
             cached_scans: HashMap::new(),
+            cache_clock: 0,
+            tree_generation: 0,
             active_target: None,
             current_root: NodeId::ROOT,
             hovered_node: None,
@@ -146,19 +221,22 @@ impl AvailabyteApp {
             search_query: String::new(),
             search_focused: false,
             root_focus_handle,
-            filtered_nodes: Vec::new(),
+            filtered_nodes: Arc::new(Vec::new()),
             search_cancel: Arc::new(AtomicBool::new(false)),
             search_generation: 0,
             is_searching_tree: false,
             staged_nodes: HashSet::new(),
             confirm_trash_open: false,
+            is_trashing: false,
             status_toast: None,
             insights: Vec::new(),
+            insights_generation: 0,
             expanded_insight: Some(0),
             dupe_groups: Vec::new(),
             is_finding_dupes: false,
             dupe_progress: Arc::new(DuplicateProgress::default()),
             dupe_cancel: Arc::new(AtomicBool::new(false)),
+            dupe_generation: 0,
             is_scanning: false,
             scanning_label: String::new(),
             scanning_path: None,
@@ -166,7 +244,7 @@ impl AvailabyteApp {
             scan_cancel: Arc::new(AtomicBool::new(false)),
             scan_generation: 0,
             is_picking_folder: false,
-            snapshots,
+            snapshots: Vec::new(),
             selected_diff: None,
             settings,
             theme_blend,
@@ -174,9 +252,9 @@ impl AvailabyteApp {
             active_resize: None,
             active_scrollbar: None,
             sunburst_bounds: Rc::new(Cell::new(Bounds::default())),
-            sunburst_arcs: Vec::new(),
+            sunburst_arcs: Arc::new(Vec::new()),
             treemap_bounds: Rc::new(Cell::new(Bounds::default())),
-            treemap_rects: Vec::new(),
+            treemap_cache: Rc::new(RefCell::new(TreemapCache::default())),
             drives_scroll: ScrollHandle::new(),
             suggestions_scroll: ScrollHandle::new(),
             dupes_scroll: ScrollHandle::new(),
@@ -200,6 +278,64 @@ impl AvailabyteApp {
         handle.set_offset(point(px(0.0), px(0.0)));
     }
 
+    pub fn reset_view_state(&mut self) {
+        self.search_cancel.store(true, Ordering::Relaxed);
+        self.dupe_cancel.store(true, Ordering::Relaxed);
+        self.tree_generation = self.tree_generation.wrapping_add(1);
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.dupe_generation = self.dupe_generation.wrapping_add(1);
+        self.insights_generation = self.insights_generation.wrapping_add(1);
+
+        self.current_root = NodeId::ROOT;
+        self.hovered_node = None;
+        self.selected_node = None;
+        self.staged_nodes.clear();
+        self.confirm_trash_open = false;
+        self.search_query.clear();
+        self.filtered_nodes = Arc::new(Vec::new());
+        self.is_searching_tree = false;
+        self.dupe_groups.clear();
+        self.is_finding_dupes = false;
+        self.sunburst_arcs = Arc::new(Vec::new());
+        let mut tcache = self.treemap_cache.borrow_mut();
+        tcache.rects.clear();
+        tcache.root = NodeId::NONE;
+        drop(tcache);
+        self.reset_table_scroll();
+    }
+
+    fn store_cached_scan(
+        &mut self,
+        path: PathBuf,
+        tree: Arc<DiskTree>,
+        insights: Vec<InsightGroup>,
+        metric: SizeMetric,
+    ) {
+        self.cache_clock = self.cache_clock.wrapping_add(1);
+        self.cached_scans.insert(
+            path,
+            CachedScan {
+                tree,
+                insights,
+                insights_metric: metric,
+                last_used: self.cache_clock,
+            },
+        );
+        while self.cached_scans.len() > MAX_CACHED_SCANS {
+            let victim = self
+                .cached_scans
+                .iter()
+                .filter(|(k, _)| self.active_target.as_ref() != Some(*k))
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = victim {
+                self.cached_scans.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn is_viewing_active_scan(&self) -> bool {
         self.is_scanning
             && self.active_target.is_some()
@@ -214,38 +350,80 @@ impl AvailabyteApp {
             .and_then(|v| v.cloud_disclaimer())
     }
 
+    pub fn refresh_volumes(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading_volumes {
+            return;
+        }
+        self.is_loading_volumes = true;
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(list_volumes());
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                match rx.try_recv() {
+                    Ok(volumes) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.volumes = volumes;
+                            app.is_loading_volumes = false;
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.is_loading_volumes = false;
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn jump_to_active_scan(&mut self, cx: &mut Context<Self>) {
+        self.reset_view_state();
+        self.active_target = self.scanning_path.clone();
+        self.tree = None;
+        self.insights.clear();
+        self.active_tab = NavTab::Overview;
+        cx.notify();
+    }
+
     pub fn select_or_scan_volume(&mut self, vol: &VolumeInfo, cx: &mut Context<Self>) {
         if self.is_scanning && self.scanning_path.as_ref() == Some(&vol.mount_point) {
-            self.search_cancel.store(true, Ordering::Relaxed);
-            self.is_searching_tree = false;
-            self.active_target = Some(vol.mount_point.clone());
-            self.tree = None;
-            self.filtered_nodes.clear();
-            self.insights.clear();
-            self.sunburst_arcs.clear();
-            self.treemap_rects.clear();
-            self.staged_nodes.clear();
-            self.hovered_node = None;
-            self.selected_node = None;
-            self.active_tab = NavTab::Overview;
-            cx.notify();
+            self.jump_to_active_scan(cx);
             return;
         }
 
-        if let Some(cached) = self.cached_scans.get(&vol.mount_point).cloned() {
-            self.search_cancel.store(true, Ordering::Relaxed);
-            self.is_searching_tree = false;
+        if let Some(entry) = self.cached_scans.get_mut(&vol.mount_point) {
+            self.cache_clock = self.cache_clock.wrapping_add(1);
+            entry.last_used = self.cache_clock;
+            let cached_tree = entry.tree.clone();
+            let cached_insights = entry.insights.clone();
+            let cached_metric = entry.insights_metric;
+
+            self.reset_view_state();
             self.active_target = Some(vol.mount_point.clone());
-            self.tree = Some(cached);
-            self.current_root = NodeId::ROOT;
-            self.hovered_node = None;
-            self.selected_node = None;
-            self.staged_nodes.clear();
-            self.dupe_groups.clear();
-            self.search_query.clear();
+            self.tree = Some(cached_tree);
             self.active_tab = NavTab::Overview;
-            self.reset_table_scroll();
-            self.recompute_derived(cx);
+            if cached_metric == self.settings.size_metric {
+                self.insights = cached_insights;
+            } else {
+                self.insights.clear();
+                self.recompute_insights_async(cx);
+            }
+            self.recompute_filtered(cx);
+            self.recompute_layouts();
             cx.notify();
             return;
         }
@@ -268,39 +446,27 @@ impl AvailabyteApp {
             return;
         }
         self.is_picking_folder = true;
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(pick_folder());
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Scan Folder".into()),
         });
 
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
-                match rx.try_recv() {
-                    Ok(maybe_path) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.is_picking_folder = false;
-                            if let Some(path) = maybe_path {
-                                let label = path.to_string_lossy().into_owned();
-                                app.start_scan(path, 0, 0, label, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        });
-                        break;
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        let _ = this.update(cx, |app, cx| {
-                            app.is_picking_folder = false;
-                            cx.notify();
-                        });
-                        break;
-                    }
-                    Err(mpsc::TryRecvError::Empty) => {}
+            let selected = match rx.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.is_picking_folder = false;
+                if let Some(path) = selected {
+                    let label = path.to_string_lossy().into_owned();
+                    app.start_scan(path, 0, 0, label, cx);
+                } else {
+                    cx.notify();
                 }
-            }
+            });
         })
         .detach();
     }
@@ -310,9 +476,15 @@ impl AvailabyteApp {
             return;
         };
         let path = tree.root_path.clone();
-        let total = tree.volume_total_bytes;
-        let used = tree.volume_used_bytes;
+        let matched_vol = self.volumes.iter().find(|v| v.mount_point == path);
+        let total = matched_vol
+            .map(|v| v.total_bytes)
+            .unwrap_or(tree.volume_total_bytes);
+        let used = matched_vol
+            .map(|v| v.used_bytes)
+            .unwrap_or(tree.volume_used_bytes);
         let label = path.to_string_lossy().into_owned();
+        self.refresh_volumes(cx);
         self.start_scan(path, total, used, label, cx);
     }
 
@@ -324,9 +496,8 @@ impl AvailabyteApp {
         label: String,
         cx: &mut Context<Self>,
     ) {
+        let path = normalize_scan_path(&path);
         self.scan_cancel.store(true, Ordering::Relaxed);
-        self.search_cancel.store(true, Ordering::Relaxed);
-        self.is_searching_tree = false;
         self.scan_generation = self.scan_generation.wrapping_add(1);
         let generation = self.scan_generation;
 
@@ -340,23 +511,15 @@ impl AvailabyteApp {
         self.active_target = Some(path.clone());
 
         // Clear the active scan view immediately so the scan indicator replaces any old drive data.
+        self.reset_view_state();
         self.tree = None;
-        self.current_root = NodeId::ROOT;
-        self.hovered_node = None;
-        self.selected_node = None;
-        self.staged_nodes.clear();
-        self.dupe_groups.clear();
-        self.filtered_nodes.clear();
         self.insights.clear();
-        self.sunburst_arcs.clear();
-        self.treemap_rects.clear();
-        self.search_query.clear();
-        self.reset_table_scroll();
 
         self.active_tab = NavTab::Overview;
         self.status_toast = None;
 
         let prefer_mft = self.settings.scan_engine == ScanEnginePref::AutoMft;
+        let metric = self.settings.size_metric;
         let req = ScanRequest {
             path: path.clone(),
             prefer_mft,
@@ -368,7 +531,10 @@ impl AvailabyteApp {
         let scanned_label = label;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = scan_path(&req, &progress, &cancel);
+            let result = scan_path(&req, &progress, &cancel).map(|scanned_tree| {
+                let insights = analyze_insights(&scanned_tree, NodeId::ROOT, metric, unix_now_secs());
+                (scanned_tree, insights, metric)
+            });
             let _ = tx.send(result);
         });
 
@@ -383,23 +549,35 @@ impl AvailabyteApp {
                         if app.scan_generation != generation {
                             return true;
                         }
-                        match &received {
-                            Ok(Ok(scanned_tree)) => {
+                        match received {
+                            Ok(Ok((scanned_tree, insights, insights_metric))) => {
                                 app.is_scanning = false;
                                 app.scanning_path = None;
-                                let arc_tree = Arc::new(scanned_tree.clone());
-                                app.cached_scans
-                                    .insert(scanned_path.clone(), arc_tree.clone());
+                                let errors_count = scanned_tree.errors_count;
+                                let arc_tree = Arc::new(scanned_tree);
+                                app.store_cached_scan(
+                                    scanned_path.clone(),
+                                    arc_tree.clone(),
+                                    insights.clone(),
+                                    insights_metric,
+                                );
 
                                 if app.active_target.as_ref() == Some(&scanned_path) {
+                                    app.reset_view_state();
                                     app.tree = Some(arc_tree);
-                                    app.current_root = NodeId::ROOT;
-                                    app.hovered_node = None;
-                                    app.selected_node = None;
-                                    app.staged_nodes.clear();
-                                    app.dupe_groups.clear();
-                                    app.search_query.clear();
-                                    app.recompute_derived(cx);
+                                    if insights_metric == app.settings.size_metric {
+                                        app.insights = insights;
+                                    } else {
+                                        app.insights.clear();
+                                        app.recompute_insights_async(cx);
+                                    }
+                                    app.recompute_filtered(cx);
+                                    app.recompute_layouts();
+                                    if errors_count > 0 {
+                                        app.status_toast = Some(format!(
+                                            "Scan completed ({errors_count} unreadable entries skipped)"
+                                        ));
+                                    }
                                 } else {
                                     app.status_toast =
                                         Some(format!("Finished scanning {scanned_label}"));
@@ -438,84 +616,144 @@ impl AvailabyteApp {
     }
 
     pub fn cancel_scan(&mut self, cx: &mut Context<Self>) {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.is_scanning = false;
         let cancelled_path = self.scanning_path.take();
         if self.active_target == cancelled_path {
-            if let Some(cached) = cancelled_path.and_then(|p| self.cached_scans.get(&p).cloned()) {
-                self.tree = Some(cached);
-                self.recompute_derived(cx);
+            self.reset_view_state();
+            if let Some(p) = &cancelled_path
+                && let Some(entry) = self.cached_scans.get_mut(p)
+            {
+                self.cache_clock = self.cache_clock.wrapping_add(1);
+                entry.last_used = self.cache_clock;
+                let cached_tree = entry.tree.clone();
+                let cached_insights = entry.insights.clone();
+                let cached_metric = entry.insights_metric;
+                self.tree = Some(cached_tree);
+                if cached_metric == self.settings.size_metric {
+                    self.insights = cached_insights;
+                } else {
+                    self.insights.clear();
+                    self.recompute_insights_async(cx);
+                }
+                self.recompute_filtered(cx);
+                self.recompute_layouts();
             } else {
                 self.active_target = None;
                 self.tree = None;
+                self.insights.clear();
             }
         }
         self.status_toast = Some("Scan cancelled".to_string());
         cx.notify();
     }
 
-    pub fn recompute_derived(&mut self, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else {
-            self.filtered_nodes.clear();
+    pub fn recompute_insights_async(&mut self, cx: &mut Context<Self>) {
+        self.insights_generation = self.insights_generation.wrapping_add(1);
+        let insights_gen = self.insights_generation;
+        let tree_gen = self.tree_generation;
+        let Some(tree) = self.tree.clone() else {
             self.insights.clear();
-            self.sunburst_arcs.clear();
-            self.treemap_rects.clear();
             return;
         };
-
-        let now = unix_now_secs();
         let metric = self.settings.size_metric;
-        self.insights = analyze_insights(tree, NodeId::ROOT, metric, now);
-        self.recompute_filtered(cx);
-        self.recompute_layouts();
+        let now = unix_now_secs();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let groups = analyze_insights(&tree, NodeId::ROOT, metric, now);
+            let _ = tx.send((groups, tree.root_path.clone()));
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                match rx.try_recv() {
+                    Ok((groups, root_path)) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if app.insights_generation == insights_gen
+                                && app.tree_generation == tree_gen
+                            {
+                                app.insights = groups.clone();
+                                if let Some(entry) = app.cached_scans.get_mut(&root_path) {
+                                    entry.insights = groups;
+                                    entry.insights_metric = metric;
+                                }
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn recompute_filtered(&mut self, cx: &mut Context<Self>) {
         self.search_cancel.store(true, Ordering::Relaxed);
         self.search_generation = self.search_generation.wrapping_add(1);
         let search_gen = self.search_generation;
+        let tree_gen = self.tree_generation;
 
         let Some(tree) = self.tree.clone() else {
-            self.filtered_nodes.clear();
+            self.filtered_nodes = Arc::new(Vec::new());
             self.is_searching_tree = false;
             return;
         };
 
+        let metric = self.settings.size_metric;
         let trimmed = self.search_query.trim();
         if trimmed.is_empty() {
-            self.filtered_nodes = tree.children(self.current_root);
+            let mut children = tree.children(self.current_root);
+            if metric == SizeMetric::Logical {
+                children
+                    .sort_by_key(|&id| std::cmp::Reverse(tree.size_of(id, SizeMetric::Logical)));
+            }
+            self.filtered_nodes = Arc::new(children);
             self.is_searching_tree = false;
             return;
         }
 
         let now = unix_now_secs();
-        let metric = self.settings.size_metric;
         let filter = QueryFilter::parse(trimmed);
         if filter.is_empty() {
-            self.filtered_nodes = tree.children(self.current_root);
+            let mut children = tree.children(self.current_root);
+            if metric == SizeMetric::Logical {
+                children
+                    .sort_by_key(|&id| std::cmp::Reverse(tree.size_of(id, SizeMetric::Logical)));
+            }
+            self.filtered_nodes = Arc::new(children);
             self.is_searching_tree = false;
             return;
         }
 
         // Optimistic instant pass over currently visible items (or direct children) so typing feels 0ms.
-        let mut seen: HashSet<NodeId> = HashSet::with_capacity(64);
-        let seed: Vec<NodeId> = if self.filtered_nodes.is_empty() {
-            tree.children(self.current_root)
-        } else {
-            std::mem::take(&mut self.filtered_nodes)
-        };
         let mut instant = Vec::new();
-        for id in seed {
-            if id != self.current_root
-                && filter.matches(&tree, id, metric, now)
-                && seen.insert(id)
-            {
-                instant.push(id);
+        let seed_is_empty = self.filtered_nodes.is_empty();
+        if seed_is_empty {
+            for id in tree.children(self.current_root) {
+                if id != self.current_root && filter.matches(&tree, id, metric, now) {
+                    instant.push(id);
+                }
+            }
+        } else {
+            for &id in self.filtered_nodes.iter() {
+                if id != self.current_root
+                    && tree.is_live(id)
+                    && filter.matches(&tree, id, metric, now)
+                {
+                    instant.push(id);
+                }
             }
         }
         instant.sort_by_key(|&a| std::cmp::Reverse(tree.size_of(a, metric)));
         instant.truncate(500);
-        self.filtered_nodes = instant;
+        self.filtered_nodes = Arc::new(instant);
         self.is_searching_tree = true;
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -534,23 +772,22 @@ impl AvailabyteApp {
                     limit: 500,
                 },
                 &cancel,
-                |batch| {
-                    let _ = tx.send(batch);
+                |snapshot| {
+                    let _ = tx.send(snapshot);
                 },
             );
         });
 
         cx.spawn(async move |this, cx| {
-            let mut seen = seen;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(20))
                     .await;
-                let mut batches = Vec::new();
+                let mut latest_snapshot: Option<Vec<NodeId>> = None;
                 let mut disconnected = false;
                 loop {
                     match rx.try_recv() {
-                        Ok(batch) => batches.push(batch),
+                        Ok(snap) => latest_snapshot = Some(snap),
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
                             disconnected = true;
@@ -561,25 +798,13 @@ impl AvailabyteApp {
 
                 let should_stop = this
                     .update(cx, |app, cx| {
-                        if app.search_generation != search_gen {
+                        if app.search_generation != search_gen || app.tree_generation != tree_gen {
                             return true;
                         }
                         let mut changed = false;
-                        if let Some(tree) = &app.tree {
-                            let metric = app.settings.size_metric;
-                            for batch in batches {
-                                for id in batch {
-                                    if seen.insert(id) {
-                                        app.filtered_nodes.push(id);
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            if changed {
-                                app.filtered_nodes
-                                    .sort_by_key(|&a| std::cmp::Reverse(tree.size_of(a, metric)));
-                                app.filtered_nodes.truncate(500);
-                            }
+                        if let Some(snap) = latest_snapshot {
+                            app.filtered_nodes = Arc::new(snap);
+                            changed = true;
                         }
                         if disconnected {
                             app.is_searching_tree = false;
@@ -602,23 +827,26 @@ impl AvailabyteApp {
 
     pub fn recompute_layouts(&mut self) {
         let Some(tree) = &self.tree else {
-            self.sunburst_arcs.clear();
-            self.treemap_rects.clear();
+            self.sunburst_arcs = Arc::new(Vec::new());
+            let mut tcache = self.treemap_cache.borrow_mut();
+            tcache.rects.clear();
+            tcache.root = NodeId::NONE;
             return;
         };
         let metric = self.settings.size_metric;
-        self.sunburst_arcs = compute_sunburst(tree, self.current_root, metric, 3, 0.02);
-
-        let tb = self.treemap_bounds.get();
-        let w = f32::from(tb.size.width).max(320.0);
-        let h = f32::from(tb.size.height).max(200.0);
-        self.treemap_rects = compute_treemap(tree, self.current_root, metric, w, h);
+        self.sunburst_arcs = Arc::new(compute_sunburst(tree, self.current_root, metric, 3, 0.02));
+        let mut tcache = self.treemap_cache.borrow_mut();
+        tcache.rects.clear();
+        tcache.root = NodeId::NONE;
     }
 
     pub fn drill_into(&mut self, id: NodeId, cx: &mut Context<Self>) {
         let Some(tree) = &self.tree else {
             return;
         };
+        if !tree.is_live(id) {
+            return;
+        }
         if !tree.node(id).is_dir() {
             self.selected_node = Some(id);
             cx.notify();
@@ -642,7 +870,7 @@ impl AvailabyteApp {
             return;
         }
         let parent = tree.node(self.current_root).parent;
-        if !parent.is_none() {
+        if !parent.is_none() && tree.is_live(parent) {
             self.current_root = parent;
             self.hovered_node = None;
             self.selected_node = Some(parent);
@@ -658,14 +886,22 @@ impl AvailabyteApp {
             return;
         }
         if !self.staged_nodes.remove(&id) {
+            if let Some(tree) = &self.tree
+                && !tree.is_live(id)
+            {
+                return;
+            }
             self.staged_nodes.insert(id);
         }
         cx.notify();
     }
 
     pub fn stage_many(&mut self, ids: &[NodeId], cx: &mut Context<Self>) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
         for &id in ids {
-            if id != NodeId::ROOT {
+            if id != NodeId::ROOT && tree.is_live(id) {
                 self.staged_nodes.insert(id);
             }
         }
@@ -678,22 +914,48 @@ impl AvailabyteApp {
         cx.notify();
     }
 
+    pub fn coalesced_staged_nodes(&self) -> Vec<NodeId> {
+        let Some(tree) = &self.tree else {
+            return Vec::new();
+        };
+        let mut out: Vec<NodeId> = self
+            .staged_nodes
+            .iter()
+            .copied()
+            .filter(|&id| {
+                if id == NodeId::ROOT || !tree.is_live(id) {
+                    return false;
+                }
+                let mut anc = tree.node(id).parent;
+                while !anc.is_none() {
+                    if self.staged_nodes.contains(&anc) {
+                        return false;
+                    }
+                    anc = tree.node(anc).parent;
+                }
+                true
+            })
+            .collect();
+        out.sort_by_key(|a| a.0);
+        out
+    }
+
     pub fn staged_summary(&self) -> (usize, u64) {
         let Some(tree) = &self.tree else {
             return (0, 0);
         };
-        let mut count = 0usize;
-        let mut bytes = 0u64;
-        for &id in &self.staged_nodes {
-            if id.index() < tree.node_count() && !tree.node(id).is_removed() {
-                count += 1;
-                bytes = bytes.saturating_add(tree.size_of(id, self.settings.size_metric));
-            }
-        }
-        (count, bytes)
+        let staged = self.coalesced_staged_nodes();
+        let bytes = staged
+            .iter()
+            .map(|&id| tree.size_of(id, self.settings.size_metric))
+            .fold(0u64, u64::saturating_add);
+        (staged.len(), bytes)
     }
 
     pub fn request_trash_staged(&mut self, cx: &mut Context<Self>) {
+        if self.is_trashing {
+            return;
+        }
         let (count, _) = self.staged_summary();
         if count == 0 {
             return;
@@ -707,67 +969,143 @@ impl AvailabyteApp {
     }
 
     pub fn commit_trash_staged(&mut self, cx: &mut Context<Self>) {
-        let Some(tree_arc) = self.tree.take() else {
+        if self.is_trashing {
+            return;
+        }
+        let Some(tree_arc) = self.tree.clone() else {
             return;
         };
-        let mut tree = (*tree_arc).clone();
         let mut pairs: Vec<(NodeId, PathBuf)> = self
-            .staged_nodes
-            .iter()
-            .copied()
-            .filter(|&id| id.index() < tree.node_count() && !tree.node(id).is_removed())
-            .map(|id| (id, tree.full_path(id)))
+            .coalesced_staged_nodes()
+            .into_iter()
+            .map(|id| (id, tree_arc.full_path(id)))
             .collect();
 
         if pairs.is_empty() {
-            self.tree = Some(Arc::new(tree));
             self.confirm_trash_open = false;
             cx.notify();
             return;
         }
 
-        // Trash deeper paths first in case both parent and child were staged.
+        // Trash deeper paths first if any unrelated siblings differ in depth.
         pairs.sort_by_key(|a| std::cmp::Reverse(a.1.components().count()));
-        let paths: Vec<PathBuf> = pairs.iter().map(|p| p.1.clone()).collect();
-        let results = move_to_trash(&paths);
 
-        let mut trashed_count = 0usize;
-        let mut freed_bytes = 0u64;
-        let mut failures = 0usize;
+        let tree_gen = self.tree_generation;
+        let metric = self.settings.size_metric;
+        self.is_trashing = true;
+        self.confirm_trash_open = false;
+        cx.notify();
 
-        for ((id, _), (_, res)) in pairs.into_iter().zip(results) {
-            match res {
-                Ok(()) => {
-                    freed_bytes =
-                        freed_bytes.saturating_add(tree.size_of(id, self.settings.size_metric));
-                    tree.mark_removed(id);
-                    self.staged_nodes.remove(&id);
-                    trashed_count += 1;
-                }
-                Err(_) => {
-                    failures += 1;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let paths: Vec<PathBuf> = pairs.iter().map(|p| p.1.clone()).collect();
+            let results = move_to_trash(&paths);
+            let mut updated_tree = (*tree_arc).clone();
+            let mut trashed_count = 0usize;
+            let mut freed_bytes = 0u64;
+            let mut failures = 0usize;
+
+            for ((id, _), (_, res)) in pairs.into_iter().zip(results) {
+                match res {
+                    Ok(()) => {
+                        freed_bytes = freed_bytes.saturating_add(updated_tree.size_of(id, metric));
+                        updated_tree.mark_removed(id);
+                        trashed_count += 1;
+                    }
+                    Err(_) => {
+                        failures += 1;
+                    }
                 }
             }
-        }
 
-        let updated_arc = Arc::new(tree);
-        self.cached_scans
-            .insert(updated_arc.root_path.clone(), updated_arc.clone());
-        self.tree = Some(updated_arc);
-        self.confirm_trash_open = false;
-        self.recompute_derived(cx);
-
-        self.status_toast = Some(if failures == 0 {
-            format!(
-                "Moved {trashed_count} item(s) ({}) to Recycle Bin",
-                format_bytes(freed_bytes)
-            )
-        } else {
-            format!(
-                "Moved {trashed_count} item(s) to Recycle Bin; {failures} failed (check permissions)"
-            )
+            let updated_insights =
+                analyze_insights(&updated_tree, NodeId::ROOT, metric, unix_now_secs());
+            let _ = tx.send((
+                updated_tree,
+                updated_insights,
+                trashed_count,
+                freed_bytes,
+                failures,
+            ));
         });
-        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                match rx.try_recv() {
+                    Ok((updated_tree, updated_insights, trashed_count, freed_bytes, failures)) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.is_trashing = false;
+                            if app.tree_generation != tree_gen {
+                                cx.notify();
+                                return;
+                            }
+
+                            let updated_arc = Arc::new(updated_tree);
+                            if let Some(entry) = app.cached_scans.get_mut(&updated_arc.root_path) {
+                                entry.tree = updated_arc.clone();
+                                entry.insights = updated_insights.clone();
+                                entry.insights_metric = metric;
+                            }
+                            app.tree = Some(updated_arc.clone());
+                            app.insights = updated_insights;
+
+                            app.staged_nodes.retain(|&id| updated_arc.is_live(id));
+                            while app.current_root != NodeId::ROOT
+                                && !updated_arc.is_live(app.current_root)
+                            {
+                                let p = updated_arc.node(app.current_root).parent;
+                                app.current_root = if p.is_none() { NodeId::ROOT } else { p };
+                            }
+                            if let Some(h) = app.hovered_node
+                                && !updated_arc.is_live(h)
+                            {
+                                app.hovered_node = None;
+                            }
+                            if let Some(s) = app.selected_node
+                                && !updated_arc.is_live(s)
+                            {
+                                app.selected_node = None;
+                            }
+                            for group in &mut app.dupe_groups {
+                                group.nodes.retain(|&nid| updated_arc.is_live(nid));
+                                group.reclaimable_bytes = group
+                                    .file_size
+                                    .saturating_mul(group.nodes.len().saturating_sub(1) as u64);
+                            }
+                            app.dupe_groups.retain(|g| g.nodes.len() >= 2);
+
+                            app.recompute_filtered(cx);
+                            app.recompute_layouts();
+
+                            app.status_toast = Some(if failures == 0 {
+                                format!(
+                                    "Moved {trashed_count} item(s) ({}) to Recycle Bin",
+                                    format_bytes(freed_bytes)
+                                )
+                            } else {
+                                format!(
+                                    "Moved {trashed_count} item(s) to Recycle Bin; {failures} failed (check permissions)"
+                                )
+                            });
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.is_trashing = false;
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn start_dupe_scan(&mut self, cx: &mut Context<Self>) {
@@ -775,6 +1113,10 @@ impl AvailabyteApp {
             return;
         };
         self.dupe_cancel.store(true, Ordering::Relaxed);
+        self.dupe_generation = self.dupe_generation.wrapping_add(1);
+        let dupe_gen = self.dupe_generation;
+        let tree_gen = self.tree_generation;
+
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(DuplicateProgress::default());
         self.dupe_cancel = cancel.clone();
@@ -782,7 +1124,11 @@ impl AvailabyteApp {
         self.is_finding_dupes = true;
         self.dupe_groups.clear();
 
-        let min_bytes = self.settings.min_dupe_size_mb.max(1) * 1024 * 1024;
+        let min_bytes = self
+            .settings
+            .min_dupe_size_mb
+            .clamp(1, 1024 * 1024)
+            .saturating_mul(1024 * 1024);
         let root = self.current_root;
 
         let (tx, rx) = mpsc::channel();
@@ -798,21 +1144,26 @@ impl AvailabyteApp {
                     .await;
                 let received = rx.try_recv();
                 let done = this
-                    .update(cx, |app, cx| match received {
-                        Ok(groups) => {
-                            app.dupe_groups = groups;
-                            app.is_finding_dupes = false;
-                            cx.notify();
-                            true
+                    .update(cx, |app, cx| {
+                        if app.dupe_generation != dupe_gen || app.tree_generation != tree_gen {
+                            return true;
                         }
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            app.is_finding_dupes = false;
-                            cx.notify();
-                            true
-                        }
-                        Err(mpsc::TryRecvError::Empty) => {
-                            cx.notify();
-                            false
+                        match received {
+                            Ok(groups) => {
+                                app.dupe_groups = groups;
+                                app.is_finding_dupes = false;
+                                cx.notify();
+                                true
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                app.is_finding_dupes = false;
+                                cx.notify();
+                                true
+                            }
+                            Err(mpsc::TryRecvError::Empty) => {
+                                cx.notify();
+                                false
+                            }
                         }
                     })
                     .unwrap_or(true);
@@ -831,12 +1182,18 @@ impl AvailabyteApp {
             return;
         };
         let snap = create_snapshot(tree);
+        let root_path = snap.root_path.clone();
         match save_snapshot(&snap) {
             Ok(_) => {
                 self.snapshots = list_snapshots();
-                if self.snapshots.len() >= 2 {
-                    let diff = diff_snapshots(&self.snapshots[1], &self.snapshots[0]);
-                    self.selected_diff = Some((1, 0, diff));
+                let new_idx = self.snapshots.iter().position(|s| s.id == snap.id);
+                let prev_idx = new_idx.and_then(|ni| {
+                    ((ni + 1)..self.snapshots.len())
+                        .find(|&j| self.snapshots[j].root_path.eq_ignore_ascii_case(&root_path))
+                });
+                if let (Some(ni), Some(pi)) = (new_idx, prev_idx) {
+                    let diff = diff_snapshots(&self.snapshots[pi], &self.snapshots[ni]);
+                    self.selected_diff = Some((pi, ni, diff));
                 }
                 self.status_toast = Some(format!("Saved snapshot {}", snap.id));
             }
@@ -859,11 +1216,11 @@ impl AvailabyteApp {
         let Some(tree) = &self.tree else {
             return;
         };
-        let path = tree.full_path(id);
-        if let Err(e) = reveal_in_file_manager(&path) {
-            self.status_toast = Some(format!("Could not open folder: {e}"));
-            cx.notify();
+        if !tree.is_live(id) {
+            return;
         }
+        let path = tree.full_path(id);
+        cx.reveal_path(&path);
     }
 
     pub fn trigger_elevated_relaunch(&mut self, cx: &mut Context<Self>) {
@@ -1028,7 +1385,9 @@ impl AvailabyteApp {
         f(&mut self.settings);
         let _ = save_settings(&self.settings);
         if self.settings.size_metric != prev_metric {
-            self.recompute_derived(cx);
+            self.recompute_insights_async(cx);
+            self.recompute_filtered(cx);
+            self.recompute_layouts();
         }
         cx.notify();
     }
@@ -1103,7 +1462,7 @@ impl AvailabyteApp {
 impl Render for AvailabyteApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
-        let show_staging = self.staged_summary().0 > 0;
+        let show_staging = self.staged_summary().0 > 0 || self.is_trashing;
         let dragging_sidebar = matches!(
             self.active_resize.map(|r| r.target),
             Some(ResizeTarget::Sidebar)
@@ -1123,6 +1482,7 @@ impl Render for AvailabyteApp {
                             sb.track_top,
                             sb.track_height,
                             f32::from(ev.position.y),
+                            sb.grab_offset_px,
                         );
                     }
                     cx.notify();

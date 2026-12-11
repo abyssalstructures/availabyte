@@ -44,7 +44,7 @@ pub fn analyze_insights(
         }
         let sz = tree.size_of(id, metric);
 
-        if id != root && node.is_dir() && node.is_cache() {
+        if id != root && node.is_dir() && (node.is_cache() || is_contextual_cache_dir(tree, id)) {
             if sz >= min_cache_bytes {
                 dev_caches.push((id, sz));
             }
@@ -70,11 +70,15 @@ pub fn analyze_insights(
         } else {
             0
         };
-        let lower_name = tree.name(id).to_ascii_lowercase();
-        let is_installer = matches!(
-            lower_name.rsplit_once('.').map(|(_, e)| e),
-            Some("exe" | "msi" | "msix" | "iso" | "dmg" | "deb" | "rpm")
-        );
+        let is_installer = tree.name(id).rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("msi")
+                || ext.eq_ignore_ascii_case("msix")
+                || ext.eq_ignore_ascii_case("iso")
+                || ext.eq_ignore_ascii_case("dmg")
+                || ext.eq_ignore_ascii_case("deb")
+                || ext.eq_ignore_ascii_case("rpm")
+        });
 
         if is_installer && age >= one_year_secs && sz >= min_installer_bytes {
             old_installers.push((id, sz));
@@ -136,6 +140,48 @@ pub fn analyze_insights(
     }
 
     groups
+}
+
+fn has_child_named(tree: &DiskTree, dir_id: NodeId, target_name: &str) -> bool {
+    let mut cur = tree.node(dir_id).first_child;
+    while !cur.is_none() {
+        let child = tree.node(cur);
+        if !child.is_removed() && tree.name(cur).eq_ignore_ascii_case(target_name) {
+            return true;
+        }
+        cur = child.next_sibling;
+    }
+    false
+}
+
+fn is_contextual_cache_dir(tree: &DiskTree, id: NodeId) -> bool {
+    let name = tree.name(id);
+    let parent = tree.node(id).parent;
+
+    if name.eq_ignore_ascii_case("target") {
+        let sibling_marker = !parent.is_none()
+            && (has_child_named(tree, parent, "Cargo.toml")
+                || has_child_named(tree, parent, "pom.xml"));
+        return sibling_marker
+            || has_child_named(tree, id, ".rustc_info.json")
+            || has_child_named(tree, id, "CACHEDIR.TAG");
+    }
+
+    if name.eq_ignore_ascii_case(".cache") || name.eq_ignore_ascii_case("build_cache") {
+        if has_child_named(tree, id, "CACHEDIR.TAG") {
+            return true;
+        }
+        if !parent.is_none() {
+            let parent_name = tree.name(parent);
+            return parent_name.eq_ignore_ascii_case("appdata")
+                || parent_name.eq_ignore_ascii_case("local")
+                || parent_name.eq_ignore_ascii_case("caches")
+                || has_child_named(tree, parent, ".config")
+                || has_child_named(tree, parent, ".local");
+        }
+    }
+
+    false
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -220,5 +266,49 @@ pub fn explain_item(name: &str, full_path: &Path) -> Option<SystemExplanation> {
             tip: "Recreate anytime with `python -m venv .venv` and reinstall packages.",
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::tree::NodeFlags;
+
+    #[test]
+    fn target_dir_requires_build_context() {
+        let mut tree = DiskTree::new_with_root(PathBuf::from("C:\\"));
+        let docs = tree.add_child(NodeId::ROOT, "Documents", 0, 0, 100, NodeFlags::IS_DIR);
+        let docs_target = tree.add_child(docs, "target", 0, 0, 100, NodeFlags::IS_DIR);
+        tree.add_child(
+            docs_target,
+            "campaign.pdf",
+            10 * 1024 * 1024,
+            10 * 1024 * 1024,
+            100,
+            NodeFlags::NONE,
+        );
+
+        let proj = tree.add_child(NodeId::ROOT, "MyCrate", 0, 0, 100, NodeFlags::IS_DIR);
+        tree.add_child(proj, "Cargo.toml", 512, 4096, 100, NodeFlags::NONE);
+        let proj_target = tree.add_child(proj, "target", 0, 0, 100, NodeFlags::IS_DIR);
+        tree.add_child(
+            proj_target,
+            "debug.rlib",
+            12 * 1024 * 1024,
+            12 * 1024 * 1024,
+            100,
+            NodeFlags::NONE,
+        );
+        tree.finalize();
+
+        let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, 200);
+        let cache_group = groups
+            .iter()
+            .find(|g| g.kind == InsightKind::DevCaches)
+            .expect("expected DevCaches group");
+        assert_eq!(cache_group.items, vec![proj_target]);
+        assert!(!cache_group.items.contains(&docs_target));
     }
 }

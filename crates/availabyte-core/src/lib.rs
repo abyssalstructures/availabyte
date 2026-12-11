@@ -11,8 +11,8 @@ pub mod tree;
 pub use category::{FileCategory, classify_file};
 pub use config::{
     AppSettings, DEFAULT_OVERVIEW_TOP_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DEFAULT_SUGGESTIONS_WIDTH,
-    RowDensity, ScanEnginePref, SizeMetric, ThemeMode, VizMode, load_settings, save_settings,
-    settings_path,
+    RowDensity, ScanEnginePref, SizeMetric, ThemeMode, VizMode, crash_log_path, load_settings,
+    save_settings, settings_path,
 };
 pub use dupes::{DuplicateGroup, DuplicateProgress, find_duplicates};
 pub use format::{format_bytes, format_count, format_relative_time, format_signed_bytes};

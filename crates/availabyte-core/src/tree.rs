@@ -207,6 +207,21 @@ impl DiskTree {
         self.nodes.len()
     }
 
+    pub fn is_live(&self, id: NodeId) -> bool {
+        if id.is_none() || id.index() >= self.nodes.len() {
+            return false;
+        }
+        let mut cur = id;
+        while !cur.is_none() {
+            let node = &self.nodes[cur.index()];
+            if node.is_removed() {
+                return false;
+            }
+            cur = node.parent;
+        }
+        true
+    }
+
     #[inline]
     pub fn name(&self, id: NodeId) -> &str {
         let node = &self.nodes[id.index()];
@@ -363,14 +378,11 @@ impl DiskTree {
 
     /// Marks a node as removed (after moving to Trash) and updates ancestor totals in O(depth).
     pub fn mark_removed(&mut self, id: NodeId) {
-        if id == NodeId::ROOT || id.is_none() {
+        if id == NodeId::ROOT || !self.is_live(id) {
             return;
         }
         let (logical, alloc, files, parent) = {
             let n = &mut self.nodes[id.index()];
-            if n.is_removed() {
-                return;
-            }
             n.flags.insert(NodeFlags::IS_REMOVED);
             (n.logical_size, n.allocated_size, n.file_count, n.parent)
         };
@@ -439,17 +451,14 @@ pub fn is_known_cache_dir_name(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
         "node_modules"
-            | "target"
             | ".venv"
             | "__pycache__"
             | ".gradle"
             | ".nuget"
-            | ".cache"
             | "shadercache"
             | "dx_cache"
             | "dxcache"
             | "glcache"
-            | "build_cache"
             | ".parcel-cache"
             | ".next"
             | ".turbo"
@@ -466,7 +475,7 @@ mod tests {
         let dir_a = tree.add_child(NodeId::ROOT, "Projects", 0, 0, 100, NodeFlags::IS_DIR);
         let dir_b = tree.add_child(NodeId::ROOT, "Media", 0, 0, 200, NodeFlags::IS_DIR);
         let nm = tree.add_child(dir_a, "node_modules", 0, 0, 150, NodeFlags::IS_DIR);
-        let _f1 = tree.add_child(nm, "bundle.js", 1_000, 4_096, 150, NodeFlags::NONE);
+        let f1 = tree.add_child(nm, "bundle.js", 1_000, 4_096, 150, NodeFlags::NONE);
         let f2 = tree.add_child(dir_b, "movie.mp4", 50_000, 53_248, 300, NodeFlags::NONE);
         let _cloud = tree.add_child(
             dir_b,
@@ -486,11 +495,27 @@ mod tests {
 
         let top = tree.children(NodeId::ROOT);
         assert_eq!(top, vec![dir_b, dir_a]);
-        assert_eq!(tree.full_path(f2), PathBuf::from("C:\\Test\\Media\\movie.mp4"));
+        assert_eq!(
+            tree.full_path(f2),
+            PathBuf::from("C:\\Test").join("Media").join("movie.mp4")
+        );
 
         tree.mark_removed(f2);
         assert_eq!(tree.node(NodeId::ROOT).allocated_size, 4_096);
         assert_eq!(tree.node(NodeId::ROOT).file_count, 2);
         assert_eq!(tree.children(dir_b).len(), 1);
+
+        assert!(tree.is_live(f1));
+        tree.mark_removed(dir_a);
+        assert!(!tree.is_live(dir_a));
+        assert!(!tree.is_live(nm));
+        assert!(!tree.is_live(f1));
+        assert_eq!(tree.node(NodeId::ROOT).allocated_size, 0);
+        assert_eq!(tree.node(NodeId::ROOT).file_count, 1);
+
+        // Removing a descendant whose ancestor was already removed must not double-subtract.
+        tree.mark_removed(f1);
+        assert_eq!(tree.node(NodeId::ROOT).allocated_size, 0);
+        assert_eq!(tree.node(NodeId::ROOT).file_count, 1);
     }
 }

@@ -75,20 +75,43 @@ impl VolumeInfo {
     }
 }
 
+pub fn normalize_scan_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        let b = raw.as_bytes();
+        if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(format!("{raw}\\"));
+        }
+    }
+
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        let raw = abs.to_string_lossy();
+        let b = raw.as_bytes();
+        if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(format!("{raw}\\"));
+        }
+    }
+    abs
+}
+
 pub fn detect_cloud_virtual(label: &str, display_name: &str) -> bool {
-    let combined = format!(
-        "{} {}",
-        label.to_ascii_lowercase(),
-        display_name.to_ascii_lowercase()
-    );
+    let label_lower = label.trim().to_ascii_lowercase();
+    if label_lower == "box" || label_lower == "mega" {
+        return true;
+    }
+    let combined = format!("{label_lower} {}", display_name.to_ascii_lowercase());
     [
         "google drive",
         "onedrive",
         "dropbox",
         "pcloud",
-        "box",
+        "box drive",
         "icloud",
-        "mega",
+        "megasync",
+        "mega drive",
         "proton drive",
         "nextcloud",
     ]
@@ -247,12 +270,6 @@ pub fn reveal_in_file_manager(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-pub fn pick_folder() -> Option<PathBuf> {
-    rfd::FileDialog::new()
-        .set_title("Select folder or drive to scan")
-        .pick_folder()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +277,10 @@ mod tests {
     #[test]
     fn cloud_virtual_drive_detection() {
         assert!(detect_cloud_virtual("Google Drive", "Google Drive (G:)"));
+        assert!(detect_cloud_virtual("Box Drive", "Box Drive (B:)"));
         assert!(!detect_cloud_virtual("Local Disk", "Local Disk (C:)"));
+        assert!(!detect_cloud_virtual("Xbox Games", "Xbox Games (X:)"));
+        assert!(!detect_cloud_virtual("Omega", "Omega (O:)"));
 
         let gdrive = VolumeInfo {
             mount_point: PathBuf::from("G:\\"),

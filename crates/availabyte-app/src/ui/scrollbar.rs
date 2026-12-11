@@ -15,6 +15,7 @@ pub struct ActiveScrollbarDrag {
     pub handle: ScrollHandle,
     pub track_top: f32,
     pub track_height: f32,
+    pub grab_offset_px: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,11 +74,37 @@ pub fn compute_scrollbar_geometry(
     })
 }
 
+pub fn scrollbar_grab_offset(
+    handle: &ScrollHandle,
+    track_top: f32,
+    track_height: f32,
+    pointer_y: f32,
+) -> (f32, bool) {
+    let viewport_h = f32::from(handle.bounds().size.height);
+    let max_y = f32::from(handle.max_offset().y);
+    if max_y <= 1.0 || track_height <= 1.0 || viewport_h <= 1.0 {
+        return (0.0, false);
+    }
+
+    let content_h = viewport_h + max_y;
+    let thumb_h =
+        ((viewport_h / content_h) * track_height).clamp(28.0_f32.min(track_height), track_height);
+    let scroll_y = (-f32::from(handle.offset().y)).clamp(0.0, max_y);
+    let thumb_y = track_top + (scroll_y / max_y) * (track_height - thumb_h);
+
+    if pointer_y >= thumb_y && pointer_y <= thumb_y + thumb_h {
+        (pointer_y - thumb_y, false)
+    } else {
+        (thumb_h * 0.5, true)
+    }
+}
+
 pub fn apply_scrollbar_pointer(
     handle: &ScrollHandle,
     track_top: f32,
     track_height: f32,
     pointer_y: f32,
+    grab_offset_px: f32,
 ) {
     let viewport_h = f32::from(handle.bounds().size.height);
     let max_y = f32::from(handle.max_offset().y);
@@ -86,9 +113,10 @@ pub fn apply_scrollbar_pointer(
     }
 
     let content_h = viewport_h + max_y;
-    let thumb_h = ((viewport_h / content_h) * track_height).clamp(28.0_f32.min(track_height), track_height);
+    let thumb_h =
+        ((viewport_h / content_h) * track_height).clamp(28.0_f32.min(track_height), track_height);
     let scrollable_track = (track_height - thumb_h).max(1.0);
-    let ratio = ((pointer_y - track_top - thumb_h * 0.5) / scrollable_track).clamp(0.0, 1.0);
+    let ratio = ((pointer_y - track_top - grab_offset_px) / scrollable_track).clamp(0.0, 1.0);
     handle.set_offset(point(px(0.0), px(-(ratio * max_y))));
 }
 
@@ -129,17 +157,24 @@ pub fn render_vertical_scrollbar(
                 let b = bounds_click.get();
                 let track_top = f32::from(b.origin.y) + 3.0;
                 let track_height = (f32::from(b.size.height) - 6.0).max(8.0);
-                apply_scrollbar_pointer(
-                    &handle_click,
-                    track_top,
-                    track_height,
-                    f32::from(ev.position.y),
-                );
+                let pointer_y = f32::from(ev.position.y);
+                let (grab_offset_px, should_jump) =
+                    scrollbar_grab_offset(&handle_click, track_top, track_height, pointer_y);
+                if should_jump {
+                    apply_scrollbar_pointer(
+                        &handle_click,
+                        track_top,
+                        track_height,
+                        pointer_y,
+                        grab_offset_px,
+                    );
+                }
                 this.active_scrollbar = Some(ActiveScrollbarDrag {
                     id,
                     handle: handle_click.clone(),
                     track_top,
                     track_height,
+                    grab_offset_px,
                 });
                 cx.notify();
             }),

@@ -1,0 +1,24 @@
+<svg width="512" height="512" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gl" x1="3" y1="28.5" x2="15" y2="4.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBD5E1"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+    <linearGradient id="gr" x1="15" y1="4.5" x2="22" y2="28.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="gb" x1="8.6" y1="22" x2="17" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="gc" x1="21" y1="12.5" x2="29" y2="4.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <path d="M13.4 4.5H15.2L23.4 28.5H18.4L12.9 11.8L11.5 7.6Z" fill="url(#gr)"/>
+  <path d="M10.0 19.8H14.5L15.9 24.2H8.6Z" fill="url(#gb)"/>
+  <path d="M10.8 4.5H15.2L7.6 28.5H2.6Z" fill="url(#gl)"/>
+  <rect x="21.0" y="4.5" width="8.0" height="8.0" rx="2.1" fill="url(#gc)"/>
+</svg>

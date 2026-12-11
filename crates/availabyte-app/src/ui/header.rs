@@ -209,10 +209,7 @@ pub fn render_header(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> im
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
-                                            this.active_target = this.scanning_path.clone();
-                                            this.tree = None;
-                                            this.active_tab = NavTab::Overview;
-                                            cx.notify();
+                                            this.jump_to_active_scan(cx);
                                         }),
                                     )
                                     .child(pill)

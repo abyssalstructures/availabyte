@@ -7,15 +7,28 @@ use crate::state::{AvailabyteApp, NavTab};
 use crate::ui::pill_badge;
 use crate::ui::scrollbar::render_vertical_scrollbar;
 
-fn app_brand_icon() -> Arc<Image> {
-    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    ICON.get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../../assets/icon-64.png").to_vec(),
-        ))
-    })
-    .clone()
+fn app_brand_icon(is_light: bool) -> Arc<Image> {
+    static DARK_ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    static LIGHT_ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    if is_light {
+        LIGHT_ICON
+            .get_or_init(|| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    include_bytes!("../../assets/icon-light-64.png").to_vec(),
+                ))
+            })
+            .clone()
+    } else {
+        DARK_ICON
+            .get_or_init(|| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    include_bytes!("../../assets/icon-dark-64.png").to_vec(),
+                ))
+            })
+            .clone()
+    }
 }
 
 pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> impl IntoElement {
@@ -52,7 +65,7 @@ pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(img(app_brand_icon()).size(px(26.0)).flex_none())
+                                .child(img(app_brand_icon(p.light_factor >= 0.5)).size(px(26.0)).flex_none())
                                 .child(
                                     div()
                                         .text_base()
@@ -78,10 +91,38 @@ pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                     div()
                         .flex_none()
                         .px_2()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text_muted)
-                        .child("DRIVES"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_muted)
+                                .child("DRIVES"),
+                        )
+                        .child(
+                            div()
+                                .id("btn-refresh-drives")
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover).text_color(p.text_primary))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.refresh_volumes(cx);
+                                    }),
+                                )
+                                .text_xs()
+                                .text_color(p.text_muted)
+                                .child(if app.is_loading_volumes {
+                                    "..."
+                                } else {
+                                    "Refresh"
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -357,57 +398,59 @@ pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                         cx.notify();
                     }),
                 ))
-                .child(
-                    div()
-                        .id("privilege-pill")
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(8.0))
-                        .bg(if app.is_elevated {
-                            p.success_soft
-                        } else {
-                            p.card_alt
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if app.is_elevated {
-                                    p.success
-                                } else {
-                                    p.text_muted
-                                })
-                                .child(if app.is_elevated {
-                                    "Admin · MFT Ready"
-                                } else {
-                                    "Standard · Parallel Scan"
-                                }),
-                        )
-                        .when(!app.is_elevated, |this| {
-                            this.cursor_pointer()
-                                .hover(|s| s.bg(p.hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.trigger_elevated_relaunch(cx);
+                .when(cfg!(windows), |this| {
+                    this.child(
+                        div()
+                            .id("privilege-pill")
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(if app.is_elevated {
+                                p.success_soft
+                            } else {
+                                p.card_alt
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if app.is_elevated {
+                                        p.success
+                                    } else {
+                                        p.text_muted
+                                    })
+                                    .child(if app.is_elevated {
+                                        "Admin · MFT Ready"
+                                    } else {
+                                        "Standard · Parallel Scan"
                                     }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.accent)
-                                        .child(if app.is_elevating {
-                                            "Elevating..."
-                                        } else {
-                                            "Boost"
+                            )
+                            .when(!app.is_elevated, |this| {
+                                this.cursor_pointer()
+                                    .hover(|s| s.bg(p.hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.trigger_elevated_relaunch(cx);
                                         }),
-                                )
-                        }),
-                ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.accent)
+                                            .child(if app.is_elevating {
+                                                "Elevating..."
+                                            } else {
+                                                "Boost"
+                                            }),
+                                    )
+                            }),
+                    )
+                }),
         )
 }
 

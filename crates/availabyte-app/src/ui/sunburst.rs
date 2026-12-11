@@ -30,7 +30,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let metric = app.settings.size_metric;
 
     let display_node = hovered
-        .filter(|id| id.index() < tree.node_count() && !tree.node(*id).is_removed())
+        .filter(|id| tree.is_live(*id))
         .unwrap_or(app.current_root);
     let display_name = if display_node == availabyte_core::NodeId::ROOT {
         tree.root_path.to_string_lossy().into_owned()
@@ -96,7 +96,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
 
                             let (inner_r, thick) = sunburst_radii(bounds);
 
-                            for arc in &arcs_for_paint {
+                            for arc in arcs_for_paint.iter() {
                                 let r_in = inner_r + f32::from(arc.depth - 1) * thick;
                                 let r_out = (r_in + thick - RING_GAP).max(r_in + 2.0);
                                 let mut col = p.category_color(arc.category);

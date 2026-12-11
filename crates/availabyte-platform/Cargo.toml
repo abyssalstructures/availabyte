@@ -12,7 +12,6 @@ description = "OS-specific volume, scanning, and file action backends for Availa
 anyhow.workspace = true
 availabyte-core.workspace = true
 rayon.workspace = true
-rfd.workspace = true
 trash.workspace = true
 
 [target.'cfg(windows)'.dependencies]
