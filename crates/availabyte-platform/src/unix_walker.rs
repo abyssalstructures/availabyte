@@ -193,7 +193,7 @@ fn walk_dir_task<'scope>(
             NodeFlags::NONE
         };
 
-        let (logical_size, mut allocated_size, inode_key) = if is_dir {
+        let (logical_size, allocated_size, inode_key) = if is_dir {
             (0u64, 0u64, None)
         } else {
             let logical = meta.len();
@@ -208,11 +208,11 @@ fn walk_dir_task<'scope>(
             let is_dataless = logical > 0 && raw_alloc == 0;
 
             let alloc = if is_dataless {
-                flags |= NodeFlags::IS_CLOUD_ONLY;
+                flags.insert(NodeFlags::IS_CLOUD_ONLY);
                 0
             } else {
                 if logical > 0 && raw_alloc > 0 && raw_alloc < logical.saturating_sub(4096) {
-                    flags |= NodeFlags::IS_COMPRESSED;
+                    flags.insert(NodeFlags::IS_COMPRESSED);
                 }
                 raw_alloc
             };
@@ -250,7 +250,7 @@ fn walk_dir_task<'scope>(
                 && let Some(key) = item.inode_key
                 && !guard.seen_inodes.insert(key)
             {
-                item.flags |= NodeFlags::IS_HARDLINK;
+                item.flags.insert(NodeFlags::IS_HARDLINK_DEDUPED);
                 item.allocated_size = 0;
             }
             if !item.is_dir {

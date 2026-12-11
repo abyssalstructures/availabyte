@@ -27,6 +27,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// List detected volumes and MFT acceleration status
+    #[command(visible_alias = "volumes")]
     Drives,
     /// Scan a drive or folder and display disk usage breakdown
     Scan {
@@ -119,14 +120,13 @@ fn main() -> anyhow::Result<()> {
 fn cmd_drives() -> anyhow::Result<()> {
     let elevated = is_elevated();
     let volumes = list_volumes();
-    println!(
-        "Availabyte — Privileges: {}",
-        if elevated {
-            "Administrator (NTFS MFT Turbo ready)"
-        } else {
-            "Standard User (Parallel Win32 fallback)"
-        }
-    );
+    let privileges = match (cfg!(windows), elevated) {
+        (true, true) => "Administrator (NTFS MFT Turbo ready)",
+        (true, false) => "Standard User (Parallel Win32 fallback)",
+        (false, true) => "Administrator",
+        (false, false) => "Standard User",
+    };
+    println!("Availabyte — Privileges: {privileges}");
     println!();
     for v in volumes {
         let pct = if v.total_bytes > 0 {
