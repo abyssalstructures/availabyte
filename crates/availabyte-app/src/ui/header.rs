@@ -293,7 +293,7 @@ pub fn render_header(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> im
                                 })
                                 .child(if app.search_query.is_empty() {
                                     if app.search_focused {
-                                        "| Type query: >500mb ext:mp4 age:>6m".to_string()
+                                        "| Try ext:zip in:downloads".to_string()
                                     } else {
                                         "Search files, >500mb, ext:mp4...".to_string()
                                     }
