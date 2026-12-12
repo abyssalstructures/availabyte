@@ -926,14 +926,7 @@ impl AvailabyteApp {
                 if id == NodeId::ROOT || !tree.is_live(id) {
                     return false;
                 }
-                let mut anc = tree.node(id).parent;
-                while !anc.is_none() {
-                    if self.staged_nodes.contains(&anc) {
-                        return false;
-                    }
-                    anc = tree.node(anc).parent;
-                }
-                true
+                staged_ancestor(tree, id, &self.staged_nodes).is_none()
             })
             .collect();
         out.sort_by_key(|a| a.0);
@@ -1069,13 +1062,10 @@ impl AvailabyteApp {
                             {
                                 app.selected_node = None;
                             }
-                            for group in &mut app.dupe_groups {
-                                group.nodes.retain(|&nid| updated_arc.is_live(nid));
-                                group.reclaimable_bytes = group
-                                    .file_size
-                                    .saturating_mul(group.nodes.len().saturating_sub(1) as u64);
-                            }
-                            app.dupe_groups.retain(|g| g.nodes.len() >= 2);
+                            DuplicateGroup::refresh_after_removals(
+                                &mut app.dupe_groups,
+                                &updated_arc,
+                            );
 
                             app.recompute_filtered(cx);
                             app.recompute_layouts();
@@ -1108,6 +1098,19 @@ impl AvailabyteApp {
         .detach();
     }
 
+    pub fn stage_duplicate_extras(&mut self, index: usize, keeper: NodeId, cx: &mut Context<Self>) {
+        let (Some(tree), Some(group)) = (&self.tree, self.dupe_groups.get(index)) else {
+            return;
+        };
+        // Trash may already be in flight or the group order may have changed since render.
+        if !self.is_trashing
+            && group.nodes.first() == Some(&keeper)
+            && stage_extras(tree, &group.nodes, &mut self.staged_nodes)
+        {
+            cx.notify();
+        }
+    }
+
     pub fn start_dupe_scan(&mut self, cx: &mut Context<Self>) {
         let Some(tree) = self.tree.clone() else {
             return;
@@ -1134,7 +1137,7 @@ impl AvailabyteApp {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let groups = find_duplicates(&tree, root, min_bytes, &cancel, &progress);
-            let _ = tx.send(groups);
+            let _ = tx.send((tree, groups));
         });
 
         cx.spawn(async move |this, cx| {
@@ -1149,7 +1152,13 @@ impl AvailabyteApp {
                             return true;
                         }
                         match received {
-                            Ok(groups) => {
+                            Ok((scanned_tree, mut groups)) => {
+                                // Trash can replace the tree during hashing without a new scan.
+                                if let Some(tree) = &app.tree
+                                    && !Arc::ptr_eq(tree, &scanned_tree)
+                                {
+                                    DuplicateGroup::refresh_after_removals(&mut groups, tree);
+                                }
                                 app.dupe_groups = groups;
                                 app.is_finding_dupes = false;
                                 cx.notify();
@@ -1620,4 +1629,79 @@ pub fn unix_now_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+pub(crate) fn staged_ancestor(
+    tree: &DiskTree,
+    id: NodeId,
+    staged: &HashSet<NodeId>,
+) -> Option<NodeId> {
+    if staged.is_empty() {
+        return None;
+    }
+    let mut parent = tree.node(id).parent;
+    while !parent.is_none() {
+        if staged.contains(&parent) {
+            return Some(parent);
+        }
+        parent = tree.node(parent).parent;
+    }
+    None
+}
+
+fn stage_extras(tree: &DiskTree, nodes: &[NodeId], staged: &mut HashSet<NodeId>) -> bool {
+    let Some((&keeper, extras)) = nodes.split_first() else {
+        return false;
+    };
+    if !tree.is_live(keeper) || staged_ancestor(tree, keeper, staged).is_some() {
+        return false;
+    }
+    let mut live_extras = extras
+        .iter()
+        .copied()
+        .filter(|&id| tree.is_live(id))
+        .peekable();
+    if live_extras.peek().is_none() {
+        return false;
+    }
+    staged.remove(&keeper);
+    staged.extend(live_extras);
+    true
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    use super::*;
+    use availabyte_core::NodeFlags;
+
+    #[test]
+    fn stage_extras_unstages_keeper_without_changing_other_selections() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let keep = tree.add_child(NodeId::ROOT, "a", 1, 1, 3, NodeFlags::NONE);
+        let extra = tree.add_child(NodeId::ROOT, "b", 1, 1, 2, NodeFlags::NONE);
+        let removed = tree.add_child(NodeId::ROOT, "c", 1, 1, 1, NodeFlags::NONE);
+        let other = tree.add_child(NodeId::ROOT, "d", 2, 2, 0, NodeFlags::NONE);
+        tree.mark_removed(removed);
+        let mut staged = HashSet::from([keep, other]);
+
+        assert!(stage_extras(&tree, &[keep, removed, extra], &mut staged));
+        assert_eq!(staged, HashSet::from([extra, other]));
+        assert!(!stage_extras(&tree, &[removed, keep, extra], &mut staged));
+        assert!(!stage_extras(&tree, &[extra, removed], &mut staged));
+        assert_eq!(staged, HashSet::from([extra, other]));
+    }
+
+    #[test]
+    fn stage_extras_refuses_a_staged_ancestor_without_changing_the_tray() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let outer = tree.add_child(NodeId::ROOT, "outer", 0, 0, 0, NodeFlags::IS_DIR);
+        let inner = tree.add_child(outer, "inner", 0, 0, 0, NodeFlags::IS_DIR);
+        let keep = tree.add_child(inner, "a", 1, 1, 2, NodeFlags::NONE);
+        let extra = tree.add_child(NodeId::ROOT, "b", 1, 1, 1, NodeFlags::NONE);
+        let mut staged = HashSet::from([outer, keep]);
+
+        assert_eq!(staged_ancestor(&tree, keep, &staged), Some(outer));
+        assert!(!stage_extras(&tree, &[keep, extra], &mut staged));
+        assert_eq!(staged, HashSet::from([outer, keep]));
+    }
 }

@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use availabyte_core::{format_bytes, format_count};
 use gpui::{Context, FontWeight, MouseButton, div, prelude::*, px};
 
-use crate::state::AvailabyteApp;
+use crate::state::{AvailabyteApp, staged_ancestor};
 use crate::ui::scrollbar::render_vertical_scrollbar;
 use crate::ui::{card_container, pill_badge};
 
@@ -21,26 +21,12 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
             .into_any_element();
     };
 
-    let live_groups: Vec<_> = app
+    let live_group_count = app.dupe_groups.len();
+    let total_reclaimable = app
         .dupe_groups
         .iter()
-        .filter_map(|g| {
-            let live_nodes: Vec<_> = g
-                .nodes
-                .iter()
-                .copied()
-                .filter(|&nid| tree.is_live(nid))
-                .collect();
-            if live_nodes.len() >= 2 {
-                let live_reclaimable = g.file_size.saturating_mul((live_nodes.len() - 1) as u64);
-                Some((g, live_nodes, live_reclaimable))
-            } else {
-                None
-            }
-        })
-        .collect();
-    let live_group_count = live_groups.len();
-    let total_reclaimable: u64 = live_groups.iter().map(|(_, _, r)| *r).sum();
+        .map(|g| g.reclaimable_bytes)
+        .fold(0, u64::saturating_add);
     let hashed = app.dupe_progress.files_hashed.load(Ordering::Relaxed);
     let total_cand = app.dupe_progress.total_candidates.load(Ordering::Relaxed);
 
@@ -98,7 +84,7 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                 .when(live_group_count > 0, |d| {
                                     d.child(pill_badge(
                                         format!(
-                                            "{} groups · {} reclaimable",
+                                            "{} groups · est. {} reclaimable",
                                             live_group_count,
                                             format_bytes(total_reclaimable)
                                         ),
@@ -154,8 +140,10 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                             .child("Click \"Scan for Duplicates\" above to check the current folder/drive for identical files."),
                     )
                 })
-                .children(live_groups.into_iter().take(200).enumerate().map(|(g_idx, (group, live_nodes, live_reclaimable))| {
-                    let extras: Vec<_> = live_nodes.iter().copied().skip(1).collect();
+                .children(app.dupe_groups.iter().take(200).enumerate().map(|(g_idx, group)| {
+                    let keeper = group.nodes[0];
+                    let conflict = staged_ancestor(&tree, keeper, &app.staged_nodes);
+                    let can_stage = conflict.is_none() && !app.is_trashing;
                     card_container(p)
                         .p_4()
                         .flex()
@@ -177,17 +165,20 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(p.text_primary)
                                                 .child(format!(
-                                                    "{} each",
+                                                    "{} logical each",
                                                     format_bytes(group.file_size)
                                                 )),
                                         )
                                         .child(pill_badge(
-                                            format!("{} copies", live_nodes.len()),
+                                            format!("{} copies", group.nodes.len()),
                                             p.card_alt,
                                             p.text_secondary,
                                         ))
                                         .child(pill_badge(
-                                            format!("Save {}", format_bytes(live_reclaimable)),
+                                            format!(
+                                                "Extras use {} on disk",
+                                                format_bytes(group.reclaimable_bytes)
+                                            ),
                                             p.success_soft,
                                             p.success,
                                         ))
@@ -209,19 +200,42 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                         .border_color(p.border)
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.text_primary)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(p.hover))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.stage_many(&extras, cx);
-                                            }),
-                                        )
+                                        .text_color(if can_stage {
+                                            p.text_primary
+                                        } else {
+                                            p.text_muted
+                                        })
+                                        .when(can_stage, |button| {
+                                            button
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(p.hover))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.stage_duplicate_extras(g_idx, keeper, cx);
+                                                    }),
+                                                )
+                                        })
                                         .child("Stage Extras (Keep Newest)"),
                                 ),
                         )
-                        .children(live_nodes.into_iter().enumerate().map(|(n_idx, nid)| {
+                        .when_some(conflict, |card, folder| {
+                            card.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded(px(6.0))
+                                    .bg(p.warning_soft)
+                                    .text_xs()
+                                    .text_color(p.warning)
+                                    .truncate()
+                                    .child(format!(
+                                        "To keep the newest copy, first unstage its folder {}",
+                                        tree.full_path(folder).display()
+                                    )),
+                            )
+                        })
+                        .children(group.nodes.iter().copied().enumerate().map(|(n_idx, nid)| {
                             let path_str = tree.full_path(nid).to_string_lossy().into_owned();
                             let staged = app.staged_nodes.contains(&nid);
                             let uid = (g_idx << 20) | (n_idx & 0xF_FFFF);

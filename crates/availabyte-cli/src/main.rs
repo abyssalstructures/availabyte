@@ -285,30 +285,37 @@ fn cmd_scan(
 }
 
 fn cmd_dupes(path: PathBuf, min_size_mb: u64) -> anyhow::Result<()> {
+    let min_bytes = min_size_mb
+        .max(1)
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| anyhow::anyhow!("--min-size-mb is too large"))?;
     let tree = run_scan_with_volumes(&path, true)?;
     let cancel = AtomicBool::new(false);
     let progress = DuplicateProgress::default();
-    let min_bytes = min_size_mb.max(1) * 1024 * 1024;
     let groups = find_duplicates(&tree, NodeId::ROOT, min_bytes, &cancel, &progress);
 
-    let total_reclaimable: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
+    let total_reclaimable = groups
+        .iter()
+        .map(|g| g.reclaimable_bytes)
+        .fold(0, u64::saturating_add);
     println!(
-        "Found {} duplicate groups · {} reclaimable (min size: {} MiB)",
+        "Found {} duplicate groups · estimated {} reclaimable on disk (min size: {} MiB)",
         groups.len(),
         format_bytes(total_reclaimable),
         min_size_mb.max(1)
     );
     for (idx, g) in groups.iter().take(20).enumerate() {
         println!(
-            "\n#{:<2} {} each · {} copies · reclaimable {} · blake3:{}...",
+            "\n#{:<2} {} logical each · {} copies · extras use {} on disk · blake3:{}...",
             idx + 1,
             format_bytes(g.file_size),
             g.nodes.len(),
             format_bytes(g.reclaimable_bytes),
             &g.hash_hex[..12]
         );
-        for &id in &g.nodes {
-            println!("    {}", tree.full_path(id).display());
+        for (index, &id) in g.nodes.iter().enumerate() {
+            let label = if index == 0 { "Keep " } else { "     " };
+            println!("    {label}{}", tree.full_path(id).display());
         }
     }
     Ok(())
