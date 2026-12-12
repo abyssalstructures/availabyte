@@ -12,7 +12,7 @@ use availabyte_core::{
     SearchParams, SizeMetric, Snapshot, SnapshotDiff, SunburstArc, ThemeMode, TreemapRect, VizMode,
     analyze_insights, compute_sunburst, create_snapshot, diff_snapshots, find_duplicates,
     format_bytes, list_snapshots, load_settings, save_settings, save_snapshot,
-    search_tree_streaming,
+    FIRST_SEARCH_LIMIT, SearchResults, search_tree_streaming_with_count,
 };
 use availabyte_platform::{
     ScanProgress, ScanRequest, VolumeInfo, is_elevated, list_volumes, move_to_trash,
@@ -106,6 +106,7 @@ pub struct AvailabyteApp {
     pub search_focused: bool,
     pub root_focus_handle: FocusHandle,
     pub filtered_nodes: Arc<Vec<NodeId>>,
+    pub search_matches: usize,
     pub search_cancel: Arc<AtomicBool>,
     pub search_generation: u64,
     pub is_searching_tree: bool,
@@ -225,6 +226,7 @@ impl AvailabyteApp {
             search_focused: false,
             root_focus_handle,
             filtered_nodes: Arc::new(Vec::new()),
+            search_matches: 0,
             search_cancel: Arc::new(AtomicBool::new(false)),
             search_generation: 0,
             is_searching_tree: false,
@@ -297,6 +299,7 @@ impl AvailabyteApp {
         self.confirm_trash_open = false;
         self.search_query.clear();
         self.filtered_nodes = Arc::new(Vec::new());
+        self.search_matches = 0;
         self.is_searching_tree = false;
         self.dupe_groups.clear();
         self.is_finding_dupes = false;
@@ -699,8 +702,22 @@ impl AvailabyteApp {
     }
 
     pub fn recompute_filtered(&mut self, cx: &mut Context<Self>) {
+        self.reset_table_scroll();
+        self.run_search(FIRST_SEARCH_LIMIT, cx);
+    }
+
+    pub fn show_more_matches(&mut self, cx: &mut Context<Self>) {
+        let shown = self.filtered_nodes.len();
+        if !self.is_searching_tree && shown < self.search_matches {
+            self.run_search(shown.saturating_mul(2).min(self.search_matches), cx);
+            cx.notify();
+        }
+    }
+
+    fn run_search(&mut self, limit: usize, cx: &mut Context<Self>) {
         self.search_cancel.store(true, Ordering::Relaxed);
         self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_matches = 0;
         let search_gen = self.search_generation;
         let tree_gen = self.tree_generation;
 
@@ -711,20 +728,7 @@ impl AvailabyteApp {
         };
 
         let metric = self.settings.size_metric;
-        let trimmed = self.search_query.trim();
-        if trimmed.is_empty() {
-            let mut children = tree.children(self.current_root);
-            if metric == SizeMetric::Logical {
-                children
-                    .sort_by_key(|&id| std::cmp::Reverse(tree.size_of(id, SizeMetric::Logical)));
-            }
-            self.filtered_nodes = Arc::new(children);
-            self.is_searching_tree = false;
-            return;
-        }
-
-        let now = unix_now_secs();
-        let filter = QueryFilter::parse(trimmed);
+        let filter = QueryFilter::parse(&self.search_query);
         if filter.is_empty() {
             let mut children = tree.children(self.current_root);
             if metric == SizeMetric::Logical {
@@ -736,44 +740,35 @@ impl AvailabyteApp {
             return;
         }
 
-        // Optimistic instant pass over currently visible items (or direct children) so typing feels 0ms.
-        let mut instant = Vec::new();
-        let seed_is_empty = self.filtered_nodes.is_empty();
-        if seed_is_empty {
-            for id in tree.children(self.current_root) {
-                if id != self.current_root && filter.matches(&tree, id, metric, now) {
-                    instant.push(id);
-                }
-            }
-        } else {
-            for &id in self.filtered_nodes.iter() {
-                if id != self.current_root
-                    && tree.is_live(id)
-                    && filter.matches(&tree, id, metric, now)
-                {
-                    instant.push(id);
-                }
-            }
+        let now = unix_now_secs();
+        // Bound work on the UI thread even when the open folder contains
+        // millions of files. Keep the current page in place during expansion.
+        if limit == FIRST_SEARCH_LIMIT {
+            let preview = self
+                .filtered_nodes
+                .iter()
+                .copied()
+                .take(limit)
+                .filter(|&id| tree.is_live(id) && filter.matches(&tree, id, metric, now))
+                .collect();
+            self.filtered_nodes = Arc::new(preview);
         }
-        instant.sort_by_key(|&a| std::cmp::Reverse(tree.size_of(a, metric)));
-        instant.truncate(500);
-        self.filtered_nodes = Arc::new(instant);
         self.is_searching_tree = true;
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = cancel.clone();
         let root = self.current_root;
 
-        let (tx, rx) = mpsc::channel::<Vec<NodeId>>();
+        let (tx, rx) = mpsc::channel::<SearchResults>();
         std::thread::spawn(move || {
-            search_tree_streaming(
+            search_tree_streaming_with_count(
                 &tree,
                 &filter,
                 SearchParams {
                     root,
                     metric,
                     now_secs: now,
-                    limit: 500,
+                    limit,
                 },
                 &cancel,
                 |snapshot| {
@@ -787,7 +782,7 @@ impl AvailabyteApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(20))
                     .await;
-                let mut latest_snapshot: Option<Vec<NodeId>> = None;
+                let mut latest_snapshot = None;
                 let mut disconnected = false;
                 loop {
                     match rx.try_recv() {
@@ -807,7 +802,8 @@ impl AvailabyteApp {
                         }
                         let mut changed = false;
                         if let Some(snap) = latest_snapshot {
-                            app.filtered_nodes = Arc::new(snap);
+                            app.search_matches = snap.total_matches;
+                            app.filtered_nodes = Arc::new(snap.nodes);
                             changed = true;
                         }
                         if disconnected {

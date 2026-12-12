@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use availabyte_core::{
-    DiskTree, DuplicateProgress, NodeId, QueryFilter, SizeMetric, analyze_insights,
+    DiskTree, DuplicateProgress, NodeId, QueryFilter, SearchParams, SizeMetric, analyze_insights,
     create_snapshot, diff_snapshots, find_duplicates, format_bytes, format_count,
-    format_relative_time, format_signed_bytes, list_snapshots, save_snapshot, search_tree,
+    format_relative_time, format_signed_bytes, list_snapshots, save_snapshot, search_tree_with_count,
 };
 use availabyte_platform::{
     ScanProgress, ScanRequest, is_elevated, list_volumes, normalize_scan_path, scan_path,
@@ -38,8 +38,8 @@ enum Commands {
         /// Number of top entries to show
         #[arg(long, default_value_t = 15)]
         top: usize,
-        /// Optional search/filter query (e.g. ">500mb ext:mp4 age:>6m")
-        #[arg(long)]
+        /// Search recursively (e.g. ">500mb ext:mp4 in:downloads -in:cache")
+        #[arg(long, allow_hyphen_values = true)]
         query: Option<String>,
         /// Output machine-readable JSON
         #[arg(long)]
@@ -97,6 +97,7 @@ struct JsonScanReport {
     logical_bytes: u64,
     errors_count: u64,
     arena_memory_bytes: usize,
+    total_matches: usize,
     entries: Vec<JsonEntry>,
 }
 
@@ -185,14 +186,18 @@ fn cmd_scan(
     let now = unix_now();
     let root_node = tree.node(NodeId::ROOT);
 
-    let nodes = if let Some(ref q) = query {
-        let filter = QueryFilter::parse(q);
-        search_tree(&tree, NodeId::ROOT, &filter, SizeMetric::Allocated, now, top)
-    } else {
-        let mut children = tree.children(NodeId::ROOT);
-        children.truncate(top);
-        children
-    };
+    let filter = QueryFilter::parse(query.as_deref().unwrap_or_default());
+    let results = search_tree_with_count(
+        &tree,
+        &filter,
+        SearchParams {
+            root: NodeId::ROOT,
+            metric: SizeMetric::Allocated,
+            now_secs: now,
+            limit: top,
+        },
+    );
+    let nodes = results.nodes;
 
     if json {
         let report = JsonScanReport {
@@ -204,6 +209,7 @@ fn cmd_scan(
             logical_bytes: root_node.logical_size,
             errors_count: tree.errors_count,
             arena_memory_bytes: tree.approx_memory_bytes(),
+            total_matches: results.total_matches,
             entries: nodes
                 .into_iter()
                 .map(|id| {
@@ -242,16 +248,36 @@ fn cmd_scan(
     }
 
     println!();
-    println!(
-        "{:<36} {:<16} {:>12} {:>12}",
-        if query.is_some() { "Match" } else { "Name" },
-        "Category",
-        "Size on Disk",
-        "Modified"
-    );
+    if filter.is_empty() {
+        println!(
+            "{:<36} {:<16} {:>12} {:>12}",
+            "Name", "Category", "Size on Disk", "Modified"
+        );
+    } else {
+        println!(
+            "Showing {} of {} matches",
+            format_count(nodes.len() as u64),
+            format_count(results.total_matches as u64)
+        );
+        println!(
+            "{:>12} {:>12}  {:<16} Path",
+            "Size on Disk", "Modified", "Category"
+        );
+    }
     println!("{}", "-".repeat(80));
     for id in nodes {
         let n = tree.node(id);
+        if !filter.is_empty() {
+            println!(
+                "{:>12} {:>12}  {:<16} {}{}",
+                format_bytes(n.allocated_size),
+                format_relative_time(n.mtime_secs, now),
+                n.category.label(),
+                if n.is_dir() { "[D] " } else { "" },
+                tree.full_path(id).display()
+            );
+            continue;
+        }
         let name = tree.name(id);
         let label = if n.is_dir() {
             format!("[D] {name}")

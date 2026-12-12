@@ -1,9 +1,12 @@
+use std::path::Path;
+
 use availabyte_core::{
-    VizMode, explain_item, format_bytes, format_count, format_relative_time,
+    DiskTree, NodeId, VizMode, explain_item, format_bytes, format_count, format_relative_time,
 };
-use gpui::{Context, FontWeight, MouseButton, div, prelude::*, px, relative, uniform_list};
+use gpui::{Context, FontWeight, MouseButton, Render, Window, div, prelude::*, px, relative, uniform_list};
 
 use crate::state::{AvailabyteApp, NavTab, ResizeTarget, unix_now_secs};
+use crate::theme::ThemePalette;
 use crate::ui::scrollbar::render_vertical_scrollbar;
 use crate::ui::{card_container, pill_badge, sunburst, treemap};
 
@@ -26,6 +29,23 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let staged_snapshot = app.staged_nodes.clone();
     let selected = app.selected_node;
     let is_searching = !app.search_query.trim().is_empty();
+    let search_root = is_searching.then(|| tree.full_path(app.current_root));
+    let more_matches = !app.is_searching_tree && rows.len() < app.search_matches;
+    let table_title = if !is_searching {
+        format!("Top Folders & Files ({})", format_count(rows.len() as u64))
+    } else if app.is_searching_tree {
+        "Search Results".to_string()
+    } else if more_matches {
+        format!(
+            "Showing {} of {} matches",
+            format_count(rows.len() as u64),
+            format_count(app.search_matches as u64)
+        )
+    } else if app.search_matches == 1 {
+        "1 match".to_string()
+    } else {
+        format!("{} matches", format_count(app.search_matches as u64))
+    };
     let cloud_disclaimer = app.active_volume_disclaimer();
 
     let table_scroll_handle = app.table_scroll.0.borrow().base_handle.clone();
@@ -451,14 +471,29 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_primary)
-                                        .child(if is_searching {
-                                            format!("Search Results ({} matches)", rows.len())
-                                        } else {
-                                            format!("Top Folders & Files ({})", rows.len())
-                                        }),
+                                        .child(table_title),
                                 )
                                 .when(app.is_searching_tree, |d| {
                                     d.child(pill_badge("Searching...", p.accent_soft, p.accent))
+                                })
+                                .when(more_matches, |d| {
+                                    d.child(
+                                        div()
+                                            .id("show-more-matches")
+                                            .px_2()
+                                            .py(px(2.0))
+                                            .rounded(px(6.0))
+                                            .bg(p.accent_soft)
+                                            .text_xs()
+                                            .text_color(p.accent)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(p.hover))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| this.show_more_matches(cx)),
+                                            )
+                                            .child("Show more"),
+                                    )
                                 }),
                         )
                         .child(
@@ -466,7 +501,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 .text_xs()
                                 .text_color(p.text_muted)
                                 .child(format!(
-                                    "{} · {} total",
+                                    "{} · {} in folder",
                                     metric.label(),
                                     format_bytes(root_total)
                                 )),
@@ -488,7 +523,11 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_muted)
                         .child(div().w(px(48.0)).flex_none().child("Stage"))
-                        .child(div().flex_1().min_w_0().pr_3().child("Name"))
+                        .child(div().flex_1().min_w_0().pr_3().child(if is_searching {
+                            "Name / Folder"
+                        } else {
+                            "Name"
+                        }))
                         .child(div().w(px(136.0)).flex_none().child("Category"))
                         .child(div().w(px(116.0)).flex_none().child("Last Modified"))
                         .child(
@@ -501,6 +540,16 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                         .child(div().w(px(76.0)).flex_none().text_right().child("Action"))
                         .child(div().w(px(14.0)).flex_none()),
                 )
+                .when(is_searching && !app.is_searching_tree && rows.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child("No matches in this folder. Try fewer filters or press Esc to clear the search."),
+                    )
+                })
                 // Virtualized list container
                 .child(
                     div()
@@ -516,12 +565,12 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 rows.len(),
                                 cx.processor(
                                     move |_this, range: std::ops::Range<usize>, _window, cx| {
-                                        let row_h = density.row_height_px();
+                                        let row_h = density.row_height_px()
+                                            + if is_searching { 16.0 } else { 0.0 };
                                         let mut items = Vec::with_capacity(range.len());
                                         for ix in range {
                                             let id = rows[ix];
                                             let node = tree.node(id);
-                                            let name = tree.name(id).to_string();
                                             let size_bytes = tree.size_of(id, metric);
                                             let frac = (size_bytes as f64 / root_total.max(1) as f64)
                                                 .clamp(0.0, 1.0)
@@ -639,19 +688,9 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                                                         "FILE"
                                                                     }),
                                                             )
-                                                            .child(
-                                                                div()
-                                                                    .min_w_0()
-                                                                    .text_xs()
-                                                                    .font_weight(if is_dir {
-                                                                        FontWeight::SEMIBOLD
-                                                                    } else {
-                                                                        FontWeight::NORMAL
-                                                                    })
-                                                                    .text_color(p.text_primary)
-                                                                    .truncate()
-                                                                    .child(name),
-                                                            )
+                                                            .child(entry_label(
+                                                                &tree, id, search_root.as_deref(), p,
+                                                            ))
                                                             .when(node.is_cloud_only(), |d| {
                                                                 d.child(pill_badge(
                                                                     "Cloud 0 B",
@@ -807,6 +846,69 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                         )),
                 ),
         )
+        .into_any_element()
+}
+
+struct PathTooltip {
+    path: String,
+    palette: ThemePalette,
+}
+
+impl Render for PathTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        card_container(self.palette)
+            .max_w(px(540.0))
+            .px_3()
+            .py_2()
+            .text_xs()
+            .text_color(self.palette.text_primary)
+            .child(self.path.clone())
+    }
+}
+
+fn entry_label(
+    tree: &DiskTree,
+    id: NodeId,
+    search_root: Option<&Path>,
+    p: ThemePalette,
+) -> impl IntoElement {
+    let name = div()
+        .min_w_0()
+        .text_xs()
+        .font_weight(if tree.node(id).is_dir() {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(p.text_primary)
+        .truncate()
+        .child(tree.name(id).to_string());
+    let Some(root) = search_root else {
+        return name.into_any_element();
+    };
+
+    // Only materialize paths for visible search rows.
+    let path = tree.full_path(id);
+    let parent = path.parent().unwrap_or(root);
+    let folder = if parent == root {
+        "Current folder".to_string()
+    } else {
+        parent.strip_prefix(root).unwrap_or(parent).display().to_string()
+    };
+    div()
+        .id(("search-path", id.index()))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(name)
+        .child(div().text_xs().text_color(p.text_secondary).truncate().child(folder))
+        .tooltip(move |_, cx| {
+            cx.new(|_| PathTooltip {
+                path: path.display().to_string(),
+                palette: p,
+            })
+            .into()
+        })
         .into_any_element()
 }
 
