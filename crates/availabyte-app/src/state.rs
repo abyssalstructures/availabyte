@@ -98,6 +98,8 @@ pub struct AvailabyteApp {
     pub active_target: Option<PathBuf>,
     pub current_root: NodeId,
     pub hovered_node: Option<NodeId>,
+    /// Parent folder, number of grouped entries and their total bytes.
+    pub hovered_other: Option<(NodeId, usize, u64)>,
     pub selected_node: Option<NodeId>,
 
     pub search_query: String,
@@ -217,6 +219,7 @@ impl AvailabyteApp {
             active_target: None,
             current_root: NodeId::ROOT,
             hovered_node: None,
+            hovered_other: None,
             selected_node: None,
             search_query: String::new(),
             search_focused: false,
@@ -288,6 +291,7 @@ impl AvailabyteApp {
 
         self.current_root = NodeId::ROOT;
         self.hovered_node = None;
+        self.hovered_other = None;
         self.selected_node = None;
         self.staged_nodes.clear();
         self.confirm_trash_open = false;
@@ -826,6 +830,8 @@ impl AvailabyteApp {
     }
 
     pub fn recompute_layouts(&mut self) {
+        self.hovered_other = None;
+        self.hovered_node = None;
         let Some(tree) = &self.tree else {
             self.sunburst_arcs = Arc::new(Vec::new());
             let mut tcache = self.treemap_cache.borrow_mut();
@@ -1391,7 +1397,12 @@ impl AvailabyteApp {
 
     pub fn update_settings(&mut self, f: impl FnOnce(&mut AppSettings), cx: &mut Context<Self>) {
         let prev_metric = self.settings.size_metric;
+        let prev_viz = self.settings.default_viz;
         f(&mut self.settings);
+        if self.settings.default_viz != prev_viz {
+            self.hovered_other = None;
+            self.hovered_node = None;
+        }
         let _ = save_settings(&self.settings);
         if self.settings.size_metric != prev_metric {
             self.recompute_insights_async(cx);
@@ -1459,6 +1470,8 @@ impl AvailabyteApp {
             self.drill_up(cx);
         } else if ks.key == "1" {
             self.viz_mode = VizMode::Sunburst;
+            self.hovered_node = None;
+            self.hovered_other = None;
             cx.notify();
         } else if ks.key == "2" {
             self.viz_mode = VizMode::Treemap;

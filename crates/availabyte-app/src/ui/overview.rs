@@ -21,7 +21,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let metric = app.settings.size_metric;
     let density = app.settings.row_density;
     let now = unix_now_secs();
-    let root_total = tree.size_of(app.current_root, metric).max(1);
+    let root_total = tree.size_of(app.current_root, metric);
     let rows = app.filtered_nodes.clone();
     let staged_snapshot = app.staged_nodes.clone();
     let selected = app.selected_node;
@@ -117,6 +117,8 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                             p,
                                             cx.listener(|this, _, _, cx| {
                                                 this.viz_mode = VizMode::Sunburst;
+                                                this.hovered_node = None;
+                                                this.hovered_other = None;
                                                 cx.notify();
                                             }),
                                         ))
@@ -521,7 +523,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                             let node = tree.node(id);
                                             let name = tree.name(id).to_string();
                                             let size_bytes = tree.size_of(id, metric);
-                                            let frac = (size_bytes as f64 / root_total as f64)
+                                            let frac = (size_bytes as f64 / root_total.max(1) as f64)
                                                 .clamp(0.0, 1.0)
                                                 as f32;
                                             let is_staged = staged_snapshot.contains(&id);
