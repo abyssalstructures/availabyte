@@ -372,7 +372,11 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .gap_2()
                 .child(section_title("About Availabyte", p))
                 .child(div().text_xs().text_color(p.text_secondary).child(
-                    "Availabyte v0.1.0 · Free & Open Source under the Apache-2.0 License · Built in pure Rust with GPUI.",
+                    concat!(
+                        "Availabyte v",
+                        env!("CARGO_PKG_VERSION"),
+                        " · Free & Open Source under the Apache-2.0 License · Built in pure Rust with GPUI.",
+                    ),
                 ))
                 .child(
                     div()

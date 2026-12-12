@@ -74,7 +74,11 @@ pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                         .child("Availabyte"),
                                 ),
                         )
-                        .child(pill_badge("v0.1", p.card_alt, p.text_muted)),
+                        .child(pill_badge(
+                            concat!("v", env!("CARGO_PKG_VERSION")),
+                            p.card_alt,
+                            p.text_muted,
+                        )),
                 ),
         )
         // Drives section (flexible height with internal scroll + scrollbar)
