@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use availabyte_core::{
-    DiskTree, DuplicateProgress, NodeId, QueryFilter, SizeMetric, analyze_insights,
+    DiskTree, DuplicateProgress, NodeId, QueryFilter, SearchParams, SizeMetric, analyze_insights,
     create_snapshot, diff_snapshots, find_duplicates, format_bytes, format_count,
-    format_relative_time, format_signed_bytes, list_snapshots, save_snapshot, search_tree,
+    format_relative_time, format_signed_bytes, list_snapshots, save_snapshot, search_tree_with_count,
 };
 use availabyte_platform::{
     ScanProgress, ScanRequest, is_elevated, list_volumes, normalize_scan_path, scan_path,
@@ -39,8 +39,8 @@ enum Commands {
         /// Number of top entries to show
         #[arg(long, default_value_t = 15)]
         top: usize,
-        /// Optional search/filter query (e.g. ">500mb ext:mp4 age:>6m")
-        #[arg(long)]
+        /// Search recursively (e.g. ">500mb ext:mp4 in:downloads -in:cache")
+        #[arg(long, allow_hyphen_values = true)]
         query: Option<String>,
         /// Output machine-readable JSON
         #[arg(long)]
@@ -98,6 +98,7 @@ struct JsonScanReport {
     logical_bytes: u64,
     errors_count: u64,
     arena_memory_bytes: usize,
+    total_matches: usize,
     entries: Vec<JsonEntry>,
 }
 
@@ -185,14 +186,18 @@ fn cmd_scan(
     let now = unix_now();
     let root_node = tree.node(NodeId::ROOT);
 
-    let nodes = if let Some(ref q) = query {
-        let filter = QueryFilter::parse(q);
-        search_tree(&tree, NodeId::ROOT, &filter, SizeMetric::Allocated, now, top)
-    } else {
-        let mut children = tree.children(NodeId::ROOT);
-        children.truncate(top);
-        children
-    };
+    let filter = QueryFilter::parse(query.as_deref().unwrap_or_default());
+    let results = search_tree_with_count(
+        &tree,
+        &filter,
+        SearchParams {
+            root: NodeId::ROOT,
+            metric: SizeMetric::Allocated,
+            now_secs: now,
+            limit: top,
+        },
+    );
+    let nodes = results.nodes;
 
     if json {
         let report = JsonScanReport {
@@ -204,6 +209,7 @@ fn cmd_scan(
             logical_bytes: root_node.logical_size,
             errors_count: tree.errors_count,
             arena_memory_bytes: tree.approx_memory_bytes(),
+            total_matches: results.total_matches,
             entries: nodes
                 .into_iter()
                 .map(|id| {
@@ -242,16 +248,36 @@ fn cmd_scan(
     }
 
     println!();
-    println!(
-        "{:<36} {:<16} {:>12} {:>12}",
-        if query.is_some() { "Match" } else { "Name" },
-        "Category",
-        "Size on Disk",
-        "Modified"
-    );
+    if filter.is_empty() {
+        println!(
+            "{:<36} {:<16} {:>12} {:>12}",
+            "Name", "Category", "Size on Disk", "Modified"
+        );
+    } else {
+        println!(
+            "Showing {} of {} matches",
+            format_count(nodes.len() as u64),
+            format_count(results.total_matches as u64)
+        );
+        println!(
+            "{:>12} {:>12}  {:<16} Path",
+            "Size on Disk", "Modified", "Category"
+        );
+    }
     println!("{}", "-".repeat(80));
     for id in nodes {
         let n = tree.node(id);
+        if !filter.is_empty() {
+            println!(
+                "{:>12} {:>12}  {:<16} {}{}",
+                format_bytes(n.allocated_size),
+                format_relative_time(n.mtime_secs, now),
+                n.category.label(),
+                if n.is_dir() { "[D] " } else { "" },
+                tree.full_path(id).display()
+            );
+            continue;
+        }
         let name = tree.name(id);
         let label = if n.is_dir() {
             format!("[D] {name}")
@@ -285,30 +311,38 @@ fn cmd_scan(
 }
 
 fn cmd_dupes(path: PathBuf, min_size_mb: u64) -> anyhow::Result<()> {
+    let min_bytes = min_size_mb
+        .max(1)
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| anyhow::anyhow!("--min-size-mb is too large"))?;
     let tree = run_scan_with_volumes(&path, true)?;
     let cancel = AtomicBool::new(false);
     let progress = DuplicateProgress::default();
-    let min_bytes = min_size_mb.max(1) * 1024 * 1024;
     let groups = find_duplicates(&tree, NodeId::ROOT, min_bytes, &cancel, &progress);
 
-    let total_reclaimable: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
+    let total_reclaimable = groups
+        .iter()
+        .map(|g| g.reclaimable_bytes)
+        .fold(0, u64::saturating_add);
     println!(
-        "Found {} duplicate groups · {} reclaimable (min size: {} MiB)",
+        "Found {} duplicate {} · estimated {} reclaimable on disk (min size: {} MiB)",
         groups.len(),
+        if groups.len() == 1 { "group" } else { "groups" },
         format_bytes(total_reclaimable),
         min_size_mb.max(1)
     );
     for (idx, g) in groups.iter().take(20).enumerate() {
         println!(
-            "\n#{:<2} {} each · {} copies · reclaimable {} · blake3:{}...",
+            "\n#{:<2} {} logical each · {} copies · extras use {} on disk · blake3:{}...",
             idx + 1,
             format_bytes(g.file_size),
             g.nodes.len(),
             format_bytes(g.reclaimable_bytes),
             &g.hash_hex[..12]
         );
-        for &id in &g.nodes {
-            println!("    {}", tree.full_path(id).display());
+        for (index, &id) in g.nodes.iter().enumerate() {
+            let label = if index == 0 { "Keep " } else { "     " };
+            println!("    {label}{}", tree.full_path(id).display());
         }
     }
     Ok(())

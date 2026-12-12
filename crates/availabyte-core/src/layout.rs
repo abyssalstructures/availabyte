@@ -4,9 +4,70 @@ use crate::category::FileCategory;
 use crate::config::SizeMetric;
 use crate::tree::{DiskTree, NodeId};
 
+/// A group represents the small, positive-size children of one directory.
+/// It has no file identity and must never be passed to navigation or cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartItem {
+    Node(NodeId),
+    Other { parent: NodeId, count: usize },
+}
+
+impl ChartItem {
+    pub fn node_id(self) -> Option<NodeId> {
+        match self {
+            Self::Node(id) => Some(id),
+            Self::Other { .. } => None,
+        }
+    }
+}
+
+/// Keep only the children that fit the chart's resolution and budget. Account
+/// for the rest in one group, so all proportions use the full directory size.
+fn chart_items(
+    tree: &DiskTree,
+    parent: NodeId,
+    metric: SizeMetric,
+    min_size: f64,
+    limit: usize,
+) -> Vec<(ChartItem, FileCategory, u64)> {
+    let mut ids = tree.children(parent);
+    let mut count = 0;
+    ids.retain(|&id| {
+        let size = tree.size_of(id, metric);
+        if size > 0 {
+            count += 1;
+        }
+        size > 0 && size as f64 >= min_size
+    });
+    let rank = |&id: &NodeId| (std::cmp::Reverse(tree.size_of(id, metric)), tree.name(id));
+    if count > limit && ids.len() >= limit {
+        // Reserve one slot for the group without sorting millions of siblings.
+        ids.select_nth_unstable_by_key(limit - 1, rank);
+        ids.truncate(limit - 1);
+    }
+    ids.sort_unstable_by_key(rank);
+
+    let mut remaining = tree.size_of(parent, metric);
+    let mut items = Vec::with_capacity(ids.len() + 1);
+    for id in ids {
+        let size = tree.size_of(id, metric);
+        remaining = remaining.saturating_sub(size);
+        items.push((ChartItem::Node(id), tree.node(id).category, size));
+    }
+    if count > items.len() {
+        let count = count - items.len();
+        items.push((
+            ChartItem::Other { parent, count },
+            FileCategory::Other,
+            remaining,
+        ));
+    }
+    items
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SunburstArc {
-    pub node_id: NodeId,
+    pub item: ChartItem,
     pub depth: u8,
     pub start_angle: f32,
     pub end_angle: f32,
@@ -20,6 +81,11 @@ pub enum SunburstHit {
     None,
     Center,
     Arc(NodeId),
+    Other {
+        parent: NodeId,
+        count: usize,
+        size: u64,
+    },
 }
 
 pub fn compute_sunburst(
@@ -30,7 +96,7 @@ pub fn compute_sunburst(
     min_sweep_rad: f32,
 ) -> Vec<SunburstArc> {
     let root_total = tree.size_of(root, metric);
-    if root_total == 0 {
+    if root_total == 0 || max_depth == 0 {
         return Vec::new();
     }
 
@@ -43,36 +109,35 @@ pub fn compute_sunburst(
             continue;
         }
         let parent_sweep = parent_end - parent_start;
+        let min_size = parent_total as f64 * min_sweep_rad as f64 / parent_sweep as f64;
         let mut cursor = parent_start;
+        let mut covered = 0u64;
 
-        for child in tree.children(node_id) {
-            let child_size = tree.size_of(child, metric);
-            if child_size == 0 {
-                continue;
-            }
-            let frac_of_parent = child_size as f64 / parent_total as f64;
-            let sweep = (parent_sweep as f64 * frac_of_parent) as f32;
-            if sweep < min_sweep_rad {
-                continue;
-            }
-            let clamped_sweep = sweep.min(TAU - 0.002);
-            let end_angle = cursor + clamped_sweep;
-            let cat = tree.node(child).category;
+        for (item, category, size) in chart_items(tree, node_id, metric, min_size, usize::MAX) {
+            covered = covered.saturating_add(size);
+            let end_angle = if covered == parent_total {
+                parent_end
+            } else {
+                parent_start + (parent_sweep as f64 * covered as f64 / parent_total as f64) as f32
+            };
 
             arcs.push(SunburstArc {
-                node_id: child,
+                item,
                 depth,
                 start_angle: cursor,
                 end_angle,
-                category: cat,
-                size: child_size,
-                fraction: (child_size as f64 / root_total as f64) as f32,
+                category,
+                size,
+                fraction: (size as f64 / root_total as f64) as f32,
             });
 
-            if depth < max_depth && tree.node(child).is_dir() {
-                stack.push((child, depth + 1, cursor, cursor + sweep));
+            if depth < max_depth
+                && let ChartItem::Node(child) = item
+                && tree.node(child).is_dir()
+            {
+                stack.push((child, depth + 1, cursor, end_angle));
             }
-            cursor += sweep;
+            cursor = end_angle;
         }
     }
 
@@ -95,7 +160,7 @@ pub fn hit_test_sunburst(
     if rel_r < 0.0 {
         return SunburstHit::Center;
     }
-    let ring = (rel_r / ring_thickness).floor() as u8 + 1;
+    let ring = ((rel_r / ring_thickness).floor() as u8).saturating_add(1);
 
     // Normalize angle into [-FRAC_PI_2, -FRAC_PI_2 + TAU)
     let mut angle = dy.atan2(dx);
@@ -108,7 +173,14 @@ pub fn hit_test_sunburst(
 
     for arc in arcs {
         if arc.depth == ring && angle >= arc.start_angle && angle <= arc.end_angle {
-            return SunburstHit::Arc(arc.node_id);
+            return match arc.item {
+                ChartItem::Node(id) => SunburstHit::Arc(id),
+                ChartItem::Other { parent, count } => SunburstHit::Other {
+                    parent,
+                    count,
+                    size: arc.size,
+                },
+            };
         }
     }
 
@@ -117,7 +189,7 @@ pub fn hit_test_sunburst(
 
 #[derive(Debug, Clone, Copy)]
 pub struct TreemapRect {
-    pub node_id: NodeId,
+    pub item: ChartItem,
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -128,7 +200,7 @@ pub struct TreemapRect {
 
 #[derive(Debug, Clone, Copy)]
 struct WeightedItem {
-    node_id: NodeId,
+    item: ChartItem,
     category: FileCategory,
     size: u64,
     area: f32,
@@ -145,46 +217,23 @@ pub fn compute_treemap(
         return Vec::new();
     }
 
-    let mut entries: Vec<(NodeId, FileCategory, u64)> = tree
-        .children(root)
-        .into_iter()
-        .filter_map(|id| {
-            let sz = tree.size_of(id, metric);
-            if sz > 0 {
-                Some((id, tree.node(id).category, sz))
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    if entries.is_empty() {
-        return Vec::new();
-    }
-
-    entries.sort_by_key(|a| std::cmp::Reverse(a.2));
-    entries.truncate(180);
-
-    let total_size: u64 = entries.iter().map(|e| e.2).sum();
+    let total_size = tree.size_of(root, metric);
     if total_size == 0 {
         return Vec::new();
     }
 
     let total_area = width * height;
+    let min_size = 2.0 * total_size as f64 / total_area as f64;
+    let mut entries = chart_items(tree, root, metric, min_size, 180);
+    // The aggregate can be the largest rectangle. Squarify in descending area.
+    entries.sort_by_key(|a| std::cmp::Reverse(a.2));
     let items: Vec<WeightedItem> = entries
         .into_iter()
-        .filter_map(|(node_id, category, size)| {
-            let area = ((size as f64 / total_size as f64) * total_area as f64) as f32;
-            if area >= 2.0 {
-                Some(WeightedItem {
-                    node_id,
-                    category,
-                    size,
-                    area,
-                })
-            } else {
-                None
-            }
+        .map(|(item, category, size)| WeightedItem {
+            item,
+            category,
+            size,
+            area: ((size as f64 / total_size as f64) * total_area as f64) as f32,
         })
         .collect();
 
@@ -202,7 +251,8 @@ fn squarify(
     out: &mut Vec<TreemapRect>,
 ) {
     let mut idx = 0;
-    while idx < items.len() && w > 0.5 && h > 0.5 {
+    let mut bytes_left: u128 = items.iter().map(|item| item.size as u128).sum();
+    while idx < items.len() && w > 0.0 && h > 0.0 {
         let short_side = w.min(h);
         let mut row_end = idx + 1;
         let mut best_worst = worst_aspect(&items[idx..row_end], short_side);
@@ -219,8 +269,14 @@ fn squarify(
 
         let row = &items[idx..row_end];
         let row_area: f32 = row.iter().map(|i| i.area).sum();
+        // Subtract bytes before converting to pixels. Subtracting a nearly
+        // full-width f32 rectangle could otherwise erase a small remainder.
+        let row_bytes: u128 = row.iter().map(|item| item.size as u128).sum();
+        let row_fraction = (row_bytes as f64 / bytes_left as f64) as f32;
+        let remaining_fraction = ((bytes_left - row_bytes) as f64 / bytes_left as f64) as f32;
+        bytes_left -= row_bytes;
         if w >= h {
-            let row_w = (row_area / h).min(w);
+            let row_w = w * row_fraction;
             let mut cy = y;
             for item in row {
                 let ih = if row_area > 0.0 {
@@ -228,9 +284,9 @@ fn squarify(
                 } else {
                     0.0
                 };
-                if row_w > 0.5 && ih > 0.5 {
+                if row_w > 0.0 && ih > 0.0 {
                     out.push(TreemapRect {
-                        node_id: item.node_id,
+                        item: item.item,
                         x,
                         y: cy,
                         w: row_w,
@@ -242,9 +298,9 @@ fn squarify(
                 cy += ih;
             }
             x += row_w;
-            w -= row_w;
+            w *= remaining_fraction;
         } else {
-            let row_h = (row_area / w).min(h);
+            let row_h = h * row_fraction;
             let mut cx = x;
             for item in row {
                 let iw = if row_area > 0.0 {
@@ -252,9 +308,9 @@ fn squarify(
                 } else {
                     0.0
                 };
-                if iw > 0.5 && row_h > 0.5 {
+                if iw > 0.0 && row_h > 0.0 {
                     out.push(TreemapRect {
-                        node_id: item.node_id,
+                        item: item.item,
                         x: cx,
                         y,
                         w: iw,
@@ -266,7 +322,7 @@ fn squarify(
                 cx += iw;
             }
             y += row_h;
-            h -= row_h;
+            h *= remaining_fraction;
         }
 
         idx = row_end;
@@ -295,11 +351,15 @@ fn worst_aspect(row: &[WeightedItem], short_side: f32) -> f32 {
     worst
 }
 
-pub fn hit_test_treemap(rects: &[TreemapRect], x: f32, y: f32) -> Option<NodeId> {
+/// Includes aggregate blocks for inspection, even though they cannot be opened.
+pub fn treemap_rect_at(rects: &[TreemapRect], x: f32, y: f32) -> Option<&TreemapRect> {
     rects
         .iter()
         .find(|r| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
-        .map(|r| r.node_id)
+}
+
+pub fn hit_test_treemap(rects: &[TreemapRect], x: f32, y: f32) -> Option<NodeId> {
+    treemap_rect_at(rects, x, y)?.item.node_id()
 }
 
 #[cfg(test)]
@@ -334,5 +394,113 @@ mod tests {
         assert_eq!(rects.len(), 2);
         let hit = hit_test_treemap(&rects, 10.0, 10.0);
         assert_eq!(hit, Some(a));
+    }
+
+    #[test]
+    fn uniform_directory_retains_all_bytes_and_groups_are_inspectable_only() {
+        let root = NodeId::ROOT;
+        let mut tree = DiskTree::new_with_root(PathBuf::from("many"));
+        for i in 0..1_000 {
+            tree.add_child(root, &i.to_string(), 10, 10, 0, NodeFlags::NONE);
+        }
+        tree.finalize();
+        let arcs = compute_sunburst(&tree, root, SizeMetric::Allocated, 3, 0.02);
+        assert_eq!(arcs.len(), 1);
+        assert_eq!(arcs[0].fraction, 1.0);
+        assert!((arcs[0].end_angle - arcs[0].start_angle - TAU).abs() < 1e-5);
+        assert_eq!(
+            hit_test_sunburst(&arcs, 65.0, 0.0, 50.0, 30.0),
+            SunburstHit::Other {
+                parent: root,
+                count: 1_000,
+                size: 10_000
+            }
+        );
+
+        let rects = compute_treemap(&tree, root, SizeMetric::Allocated, 400.0, 200.0);
+        assert_eq!(rects.len(), 180);
+        assert_eq!(rects.iter().map(|rect| rect.size).sum::<u64>(), 10_000);
+        let group = treemap_rect_at(&rects, 10.0, 10.0).unwrap();
+        assert_eq!(
+            group.item,
+            ChartItem::Other {
+                parent: root,
+                count: 821
+            }
+        );
+        assert_eq!(hit_test_treemap(&rects, 10.0, 10.0), None);
+        for rect in rects {
+            assert!(rect.x >= 0.0 && rect.x + rect.w <= 400.001);
+            assert!(rect.y >= 0.0 && rect.y + rect.h <= 200.001);
+            let expected = 80_000.0 * rect.size as f32 / 10_000.0;
+            assert!((rect.w * rect.h - expected).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn subpixel_children_do_not_inflate_the_largest_file() {
+        let root = NodeId::ROOT;
+        let mut tree = DiskTree::new_with_root(PathBuf::from("uneven"));
+        let big = tree.add_child(root, "large", 999_000, 999_000, 0, NodeFlags::NONE);
+        for i in 0..100 {
+            tree.add_child(root, &i.to_string(), 10, 10, 0, NodeFlags::NONE);
+        }
+        tree.finalize();
+        let other = ChartItem::Other {
+            parent: root,
+            count: 100,
+        };
+        let arcs = compute_sunburst(&tree, root, SizeMetric::Allocated, 3, 0.02);
+        assert_eq!(arcs.len(), 2);
+        assert_eq!(arcs[0].item, ChartItem::Node(big));
+        assert_eq!(arcs[1].item, other);
+        assert_eq!(arcs[1].size, 1_000);
+        assert!((arcs[1].end_angle - arcs[1].start_angle - TAU / 1_000.0).abs() < 1e-5);
+
+        let rects = compute_treemap(&tree, root, SizeMetric::Allocated, 200.0, 100.0);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[1].item, other);
+        assert!((rects[1].w * rects[1].h - 20.0).abs() < 0.001);
+        assert_eq!(hit_test_treemap(&rects, 199.9, 50.0), None);
+        assert_eq!(hit_test_treemap(&rects, 199.0, 50.0), Some(big));
+    }
+
+    #[test]
+    fn nested_groups_follow_the_active_metric_and_exclude_removed_or_empty_files() {
+        let root = NodeId::ROOT;
+        let mut tree = DiskTree::new_with_root(PathBuf::from("mixed"));
+        let dir = tree.add_child(root, "folder", 0, 0, 0, NodeFlags::IS_DIR);
+        let local = tree.add_child(root, "local", 50, 50, 0, NodeFlags::NONE);
+        tree.add_child(dir, "empty", 0, 0, 0, NodeFlags::NONE);
+        let gone = tree.add_child(dir, "gone", 200, 200, 0, NodeFlags::NONE);
+        for i in 0..500 {
+            tree.add_child(dir, &i.to_string(), 1, 0, 0, NodeFlags::IS_CLOUD_ONLY);
+        }
+        tree.finalize();
+        tree.mark_removed(gone);
+        assert!(compute_sunburst(&tree, dir, SizeMetric::Allocated, 3, 0.02).is_empty());
+        assert!(compute_treemap(&tree, dir, SizeMetric::Allocated, 200.0, 200.0).is_empty());
+        let physical = compute_sunburst(&tree, root, SizeMetric::Allocated, 3, 0.02);
+        assert_eq!(physical.len(), 1);
+        assert_eq!(physical[0].item, ChartItem::Node(local));
+
+        let arcs = compute_sunburst(&tree, root, SizeMetric::Logical, 3, 0.02);
+        assert_eq!(arcs.len(), 3);
+        assert_eq!(arcs[0].item, ChartItem::Node(dir));
+        assert_eq!(
+            arcs[2].item,
+            ChartItem::Other {
+                parent: dir,
+                count: 500
+            }
+        );
+        assert_eq!(arcs[2].depth, 2);
+        assert_eq!(arcs[2].size, 500);
+        assert_eq!(arcs[2].start_angle, arcs[0].start_angle);
+        assert_eq!(arcs[2].end_angle, arcs[0].end_angle);
+        let rects = compute_treemap(&tree, dir, SizeMetric::Logical, 20.0, 20.0);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(rects[0].item, arcs[2].item);
+        assert_eq!(rects[0].size, 500);
     }
 }
