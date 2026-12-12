@@ -12,8 +12,53 @@ use crate::tree::{DiskTree, NodeId};
 pub struct DuplicateGroup {
     pub hash_hex: String,
     pub file_size: u64,
+    /// Estimated space on disk occupied by all copies except the first.
     pub reclaimable_bytes: u64,
+    /// Newest first, breaking ties by path so parallel scan order cannot pick the keeper.
     pub nodes: Vec<NodeId>,
+}
+
+impl DuplicateGroup {
+    fn new(tree: &DiskTree, file_size: u64, hash: [u8; 32], mut nodes: Vec<NodeId>) -> Self {
+        nodes.sort_by_cached_key(|&id| {
+            (
+                std::cmp::Reverse(tree.node(id).mtime_secs),
+                tree.full_path(id),
+            )
+        });
+        Self {
+            hash_hex: blake3::Hash::from_bytes(hash).to_hex().to_string(),
+            file_size,
+            reclaimable_bytes: allocated_extras(tree, &nodes),
+            nodes,
+        }
+    }
+
+    /// Removing the keeper promotes the next newest live copy before estimating savings.
+    pub fn refresh_after_removals(groups: &mut Vec<Self>, tree: &DiskTree) {
+        groups.retain_mut(|group| {
+            group.nodes.retain(|&id| tree.is_live(id));
+            group.reclaimable_bytes = allocated_extras(tree, &group.nodes);
+            group.nodes.len() >= 2
+        });
+        sort_groups(groups);
+    }
+}
+
+fn allocated_extras(tree: &DiskTree, nodes: &[NodeId]) -> u64 {
+    nodes
+        .iter()
+        .skip(1)
+        .map(|&id| tree.node(id).allocated_size)
+        .fold(0, u64::saturating_add)
+}
+
+fn sort_groups(groups: &mut [DuplicateGroup]) {
+    groups.sort_by(|a, b| {
+        b.reclaimable_bytes
+            .cmp(&a.reclaimable_bytes)
+            .then_with(|| a.hash_hex.cmp(&b.hash_hex))
+    });
 }
 
 #[derive(Debug, Default)]
@@ -133,20 +178,10 @@ pub fn find_duplicates(
     let mut groups: Vec<DuplicateGroup> = by_full
         .into_iter()
         .filter(|(_, ids)| ids.len() >= 2)
-        .map(|((file_size, hash), mut nodes)| {
-            // Put newest file first so staging extras keeps the newest copy by default
-            nodes.sort_by_key(|&a| std::cmp::Reverse(tree.node(a).mtime_secs));
-            let reclaimable_bytes = file_size.saturating_mul((nodes.len() - 1) as u64);
-            DuplicateGroup {
-                hash_hex: blake3::Hash::from_bytes(hash).to_hex().to_string(),
-                file_size,
-                reclaimable_bytes,
-                nodes,
-            }
-        })
+        .map(|((size, hash), nodes)| DuplicateGroup::new(tree, size, hash, nodes))
         .collect();
 
-    groups.sort_by_key(|a| std::cmp::Reverse(a.reclaimable_bytes));
+    sort_groups(&mut groups);
     groups
 }
 
@@ -229,11 +264,54 @@ mod tests {
         let groups = find_duplicates(&tree, NodeId::ROOT, 1024, &cancel, &progress);
 
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].nodes.len(), 2);
-        assert!(groups[0].nodes.contains(&n1));
-        assert!(groups[0].nodes.contains(&n2));
-        assert_eq!(groups[0].reclaimable_bytes, 70_000);
+        assert_eq!(groups[0].nodes, [n2, n1]);
+        assert_eq!(groups[0].reclaimable_bytes, 73_728);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn duplicate_estimates_follow_live_copies_and_break_ties_by_path() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let dir = tree.add_child(NodeId::ROOT, "a", 0, 0, 0, NodeFlags::IS_DIR);
+        let second = tree.add_child(
+            NodeId::ROOT,
+            "b",
+            50_000,
+            4096,
+            20,
+            NodeFlags::IS_COMPRESSED,
+        );
+        let oldest = tree.add_child(NodeId::ROOT, "c", 50_000, 8192, 10, NodeFlags::NONE);
+        let keeper = tree.add_child(dir, "z", 50_000, 53_248, 20, NodeFlags::NONE);
+        tree.finalize();
+
+        let mut groups = vec![DuplicateGroup::new(
+            &tree,
+            50_000,
+            [0; 32],
+            vec![oldest, second, keeper],
+        )];
+        assert_eq!(groups[0].nodes, [keeper, second, oldest]);
+        assert_eq!(groups[0].reclaimable_bytes, 4096 + 8192);
+
+        tree.mark_removed(dir);
+        DuplicateGroup::refresh_after_removals(&mut groups, &tree);
+        assert_eq!(groups[0].nodes, [second, oldest]);
+        assert_eq!(groups[0].reclaimable_bytes, 8192);
+
+        tree.mark_removed(oldest);
+        DuplicateGroup::refresh_after_removals(&mut groups, &tree);
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn duplicate_estimate_saturates_and_excludes_the_keeper() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let a = tree.add_child(NodeId::ROOT, "a", u64::MAX, 4096, 3, NodeFlags::NONE);
+        let b = tree.add_child(NodeId::ROOT, "b", u64::MAX, u64::MAX, 2, NodeFlags::NONE);
+        let c = tree.add_child(NodeId::ROOT, "c", u64::MAX, 0, 1, NodeFlags::NONE);
+        assert_eq!(allocated_extras(&tree, &[b, a, c]), 4096);
+        assert_eq!(allocated_extras(&tree, &[c, a, b]), u64::MAX);
     }
 }

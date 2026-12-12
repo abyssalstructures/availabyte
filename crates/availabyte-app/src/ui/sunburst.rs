@@ -1,9 +1,10 @@
 use std::f32::consts::PI;
 
-use availabyte_core::{SunburstHit, format_bytes, hit_test_sunburst};
+use availabyte_core::layout::ChartItem;
+use availabyte_core::{NodeId, SunburstHit, format_bytes, format_count, hit_test_sunburst};
 use gpui::{
-    Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
-    Pixels, Point, canvas, div, point, prelude::*, px,
+    Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels,
+    Point, canvas, div, point, prelude::*, px,
 };
 
 use crate::state::AvailabyteApp;
@@ -26,18 +27,32 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
 
     let arcs = app.sunburst_arcs.clone();
     let hovered = app.hovered_node;
+    let hovered_other = app.hovered_other;
+    let is_hovered = move |item| match item {
+        ChartItem::Node(id) => hovered == Some(id),
+        ChartItem::Other { parent, .. } => hovered_other.is_some_and(|(id, _, _)| id == parent),
+    };
     let bounds_cell = app.sunburst_bounds.clone();
     let metric = app.settings.size_metric;
 
     let display_node = hovered
         .filter(|id| tree.is_live(*id))
         .unwrap_or(app.current_root);
-    let display_name = if display_node == availabyte_core::NodeId::ROOT {
-        tree.root_path.to_string_lossy().into_owned()
+    let (display_name, display_size) = if let Some((_, count, bytes)) = hovered_other {
+        let label = if count == 1 {
+            "1 item".to_string()
+        } else {
+            format!("{} items", format_count(count as u64))
+        };
+        (label, format_bytes(bytes))
     } else {
-        tree.name(display_node).to_string()
+        let name = if display_node == NodeId::ROOT {
+            tree.root_path.to_string_lossy().into_owned()
+        } else {
+            tree.name(display_node).to_string()
+        };
+        (name, format_bytes(tree.size_of(display_node, metric)))
     };
-    let display_size = format_bytes(tree.size_of(display_node, metric));
 
     let prev_bounds = bounds_cell.get();
     let center_w = if f32::from(prev_bounds.size.width) > 10.0 {
@@ -47,16 +62,14 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
         104.0
     };
 
-    let top_children = tree.children(app.current_root);
-    let breakdown_items: Vec<(String, String, Hsla, availabyte_core::NodeId)> = top_children
-        .into_iter()
-        .take(6)
-        .map(|id| {
-            let name = tree.name(id).to_string();
-            let sz = format_bytes(tree.size_of(id, metric));
-            let col = p.category_color(tree.node(id).category);
-            (name, sz, col, id)
-        })
+    // Reuse the arcs in metric order. Reserve a legend row for grouped items.
+    let top_level = arcs.iter().take_while(|arc| arc.depth == 1);
+    let other = top_level.clone().find(|arc| arc.item.node_id().is_none());
+    let breakdown_items: Vec<_> = top_level
+        .filter(|arc| arc.item.node_id().is_some())
+        .take(if other.is_some() { 5 } else { 6 })
+        .chain(other)
+        .copied()
         .collect();
 
     let arcs_for_paint = arcs.clone();
@@ -77,11 +90,19 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
         // Sunburst canvas area
         .child(
             div()
+                .id("sunburst-chart")
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .relative()
-                .cursor_pointer()
+                .when(hovered_other.is_none(), |d| d.cursor_pointer())
+                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                    if !inside && (this.hovered_node.is_some() || this.hovered_other.is_some()) {
+                        this.hovered_node = None;
+                        this.hovered_other = None;
+                        cx.notify();
+                    }
+                }))
                 .child(
                     canvas(
                         move |bounds, _, _| {
@@ -105,7 +126,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 } else if arc.depth >= 3 {
                                     col.l = (col.l * 0.80).clamp(0.1, 0.9);
                                 }
-                                if hovered == Some(arc.node_id) {
+                                if is_hovered(arc.item) {
                                     col.l = (col.l + 0.14).min(0.92);
                                 }
 
@@ -170,17 +191,22 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 )
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                     let b = bounds_hover.get();
-                    let dx =
-                        f32::from(ev.position.x - b.origin.x) - f32::from(b.size.width) * 0.5;
-                    let dy =
-                        f32::from(ev.position.y - b.origin.y) - f32::from(b.size.height) * 0.5;
+                    let dx = f32::from(ev.position.x - b.origin.x) - f32::from(b.size.width) * 0.5;
+                    let dy = f32::from(ev.position.y - b.origin.y) - f32::from(b.size.height) * 0.5;
                     let (inner_r, thick) = sunburst_radii(b);
-                    let next = match hit_test_sunburst(&arcs_for_hover, dx, dy, inner_r, thick) {
-                        SunburstHit::Arc(id) => Some(id),
-                        SunburstHit::Center | SunburstHit::None => None,
-                    };
-                    if this.hovered_node != next {
+                    let (next, other) =
+                        match hit_test_sunburst(&arcs_for_hover, dx, dy, inner_r, thick) {
+                            SunburstHit::Arc(id) => (Some(id), None),
+                            SunburstHit::Other {
+                                parent,
+                                count,
+                                size,
+                            } => (None, Some((parent, count, size))),
+                            SunburstHit::Center | SunburstHit::None => (None, None),
+                        };
+                    if this.hovered_node != next || this.hovered_other != other {
                         this.hovered_node = next;
+                        this.hovered_other = other;
                         cx.notify();
                     }
                 }))
@@ -188,15 +214,15 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         let b = bounds_click.get();
-                        let dx = f32::from(ev.position.x - b.origin.x)
-                            - f32::from(b.size.width) * 0.5;
-                        let dy = f32::from(ev.position.y - b.origin.y)
-                            - f32::from(b.size.height) * 0.5;
+                        let dx =
+                            f32::from(ev.position.x - b.origin.x) - f32::from(b.size.width) * 0.5;
+                        let dy =
+                            f32::from(ev.position.y - b.origin.y) - f32::from(b.size.height) * 0.5;
                         let (inner_r, thick) = sunburst_radii(b);
                         match hit_test_sunburst(&arcs_for_click, dx, dy, inner_r, thick) {
                             SunburstHit::Arc(id) => this.drill_into(id, cx),
                             SunburstHit::Center => this.drill_up(cx),
-                            SunburstHit::None => {}
+                            SunburstHit::Other { .. } | SunburstHit::None => {}
                         }
                     }),
                 ),
@@ -210,25 +236,32 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .flex()
                 .flex_col()
                 .gap_2()
-                .children(breakdown_items.into_iter().enumerate().map(|(idx, (name, sz, col, id))| {
+                .children(breakdown_items.into_iter().enumerate().map(|(idx, arc)| {
+                    let name = match arc.item {
+                        ChartItem::Node(id) => tree.name(id).to_string(),
+                        ChartItem::Other { count, .. } => {
+                            format!("Other ({})", format_count(count as u64))
+                        }
+                    };
+                    let col = p.category_color(arc.category);
                     div()
                         .id(("sunburst-legend", idx))
                         .px_2()
                         .py(px(4.0))
                         .rounded(px(6.0))
-                        .cursor_pointer()
-                        .bg(if hovered == Some(id) {
+                        .bg(if is_hovered(arc.item) {
                             p.hover
                         } else {
                             gpui::transparent_black().into()
                         })
-                        .hover(|s| s.bg(p.hover))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.drill_into(id, cx);
-                            }),
-                        )
+                        .when_some(arc.item.node_id(), |d, id| {
+                            d.cursor_pointer().hover(|s| s.bg(p.hover)).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.drill_into(id, cx);
+                                }),
+                            )
+                        })
                         .flex()
                         .items_center()
                         .justify_between()
@@ -255,7 +288,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text_secondary)
-                                .child(sz),
+                                .child(format_bytes(arc.size)),
                         )
                 })),
         )
