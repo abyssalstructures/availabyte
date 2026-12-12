@@ -30,6 +30,7 @@ Every number separates true physical storage (**Size on Disk**) from apparent si
 - **Sub-second NTFS `$MFT` scanning.** When run elevated on Windows NTFS volumes, Availabyte reads the raw Master File Table sequentially, falling back automatically to parallel Win32 (`FindFirstFileExW`) or parallel Unix directory traversal.
 - **True disk-space accuracy.** Distinguishes **Size on Disk (Allocated)** from **Logical Size**, identifies cloud-only placeholders (such as OneDrive Files On-Demand and macOS `SF_DATALESS` at `0 B` on disk), deduplicates hardlinks, detects compressed and sparse files, and estimates hidden/VSS space.
 - **Hardware-accelerated GPUI interface.** Dark and Light themes, interactive Sunburst and flat Squarified Treemap views, virtualized file table, resizable panes, and instant search filtering (`Ctrl+K` / `⌘K`).
+- **Large folder breakdowns.** Both charts group entries that are too small or too numerous to draw individually. Hover over **Other** to see the combined size and item count. The table still lists the individual entries.
 - **Actionable cleanup.** **Smart Insights** surfaces rebuildable dev/shader caches, large cold files, and old installers; a parallel **BLAKE3 Duplicate Finder** locates exact duplicates without false positives; **Snapshots & Diff** compares folder growth over time.
 - **Safe by default.** Scanning is strictly read-only. Cleanup uses an explicit staging tray with confirmation before sending items to the OS Recycle Bin or Trash rather than deleting permanently.
 - **Companion CLI.** Run `availabyte` from a terminal for drive inventory, `--json` scan reports, duplicate discovery, and saved snapshots.
@@ -41,9 +42,9 @@ Pre-built binaries are published on [GitHub Releases](https://github.com/abyssal
 
 | Platform | Status | Release | Notes |
 | --- | --- | --- | --- |
-| Windows (`x86_64`) | **Primary** | [v0.1.0](https://github.com/abyssalstructures/availabyte/releases/tag/v0.1.0) | Built from `master`. Portable ZIP (`availabyte-app.exe` + `availabyte.exe`). Run elevated to enable raw NTFS `$MFT` acceleration. |
-| macOS (`arm64`) | **Experimental** | [v0.1.0-macos-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.1.0-macos-exp.1) | Built from `experimental/macos`. Ad-hoc signed `Availabyte.app` + CLI ZIP. See first-launch note below. |
-| Linux (`x86_64`) | **Experimental** | [v0.1.0-linux-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.1.0-linux-exp.1) | Built from `experimental/linux`. Ubuntu 24.04 (`glibc 2.39+`), Wayland & X11. Includes `./install.sh` for `~/.local/bin` + desktop entry. |
+| Windows (`x86_64`) | **Primary** | [v0.2.0](https://github.com/abyssalstructures/availabyte/releases/tag/v0.2.0) | Built from `master`. Portable ZIP (`availabyte-app.exe` + `availabyte.exe`). Run elevated to enable raw NTFS `$MFT` acceleration. |
+| macOS (`arm64`) | **Experimental** | [v0.2.0-macos-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.2.0-macos-exp.1) | Built from `experimental/macos`. Ad-hoc signed `Availabyte.app` + CLI ZIP. See first-launch note below. |
+| Linux (`x86_64`) | **Experimental** | [v0.2.0-linux-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.2.0-linux-exp.1) | Built from `experimental/linux`. Ubuntu 24.04 (`glibc 2.39+`), Wayland & X11. Includes `./install.sh` for `~/.local/bin` + desktop entry. |
 
 ### Platform notes
 
@@ -69,6 +70,9 @@ availabyte scan . --top 15
 # Run a filtered scan and emit JSON (modes: auto, mft, walk)
 availabyte scan . --mode auto --query ">500mb ext:mp4 age:>6m" --json
 
+# Show the largest archives under Downloads, skipping cache folders
+availabyte scan . --query "ext:zip in:downloads -in:cache" --top 20
+
 # Find exact duplicate files (10 MiB minimum threshold)
 availabyte dupes . --min-size-mb 10
 
@@ -80,15 +84,22 @@ availabyte snapshot diff <old_id> <new_id>
 
 *(Experimental macOS and Linux builds also accept `availabyte volumes` as an alias for `drives`.)*
 
+Filtered scans print full paths so you can tell files with the same name apart. JSON reports include `total_matches` before the `--top` limit. With an empty query this counts the immediate children of the scan root. Use `--top 0 --json` for totals without a list of entries.
+
+Duplicate groups list the newest copy first. Ties go to the first path in lexical order. Estimated savings add up the space on disk used by the remaining copies, which can differ from their logical sizes. **Stage Extras (Keep Newest)** unstages the newest file if needed. If a parent folder is staged, choose **Unstage folder** in the warning before staging the extras. Moving files to the OS trash may not free space until you empty it.
+
 ## Search query syntax
 
-Type in the search bar (`Ctrl+K` or `⌘K`) or pass `--query` to `availabyte scan` to combine filters with spaces:
+Type in the search bar (`Ctrl+K` or `⌘K`) or pass `--query` to `availabyte scan`. Search covers the current folder and its descendants. The desktop initially shows the largest 500 matches and reports the full count. Use **Show more** to expand the list. Each row shows the containing folder, and hovering over the name shows the full path.
+
+Combine filters with spaces. All conditions must hold, except that multiple extensions are alternatives. The `>` and `<` operators exclude the boundary. Use `>=` and `<=` to include it.
 
 | Filter | Examples | Meaning |
 | --- | --- | --- |
-| Size bounds | `>500mb`, `<=10gb`, `>100k` | Match items above or below a byte threshold (`k`, `m`, `g`, `t`) |
+| Size bounds | `>500mb`, `<=10gb`, `>100k` | Use the selected desktop size metric or size on disk in the CLI. Units use powers of 1024. |
 | Extension | `ext:mp4`, `ext:zip` | Match file extension (leading `.` optional) |
-| Age | `age:>6m`, `age:<7d`, `age:>1y` | Match time since last modification (`s`, `h`, `d`, `w`, `m`, `y`) |
+| Containing folder | `in:downloads`, `-in:cache` | Include or exclude entries by a substring of any parent folder name up to the scan root. |
+| Age | `age:>6m`, `age:<=7d`, `age:>=1y` | Match time since last modification (`s`, `h`, `d`, `w`, `m`, `y`) |
 | Type / Flag | `is:dir`, `is:file`, `is:cache`, `is:cloud` | Filter directories, files, rebuildable caches, or cloud placeholders |
 | Name terms | `node_modules`, `backup` | Case-insensitive substring match against entry names |
 

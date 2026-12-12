@@ -23,7 +23,10 @@ pub use layout::{
     SunburstArc, SunburstHit, TreemapRect, compute_sunburst, compute_treemap, hit_test_sunburst,
     hit_test_treemap,
 };
-pub use query::{QueryFilter, SearchParams, search_tree, search_tree_streaming};
+pub use query::{
+    FIRST_SEARCH_LIMIT, QueryFilter, SearchParams, SearchResults, search_tree, search_tree_streaming,
+    search_tree_streaming_with_count, search_tree_with_count,
+};
 pub use snapshot::{
     Snapshot, SnapshotDiff, SnapshotDiffEntry, create_snapshot, diff_snapshots, list_snapshots,
     save_snapshot, snapshots_dir,

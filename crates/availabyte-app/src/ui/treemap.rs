@@ -1,4 +1,5 @@
-use availabyte_core::{compute_treemap, format_bytes, hit_test_treemap};
+use availabyte_core::layout::{ChartItem, treemap_rect_at};
+use availabyte_core::{compute_treemap, format_bytes, format_count, hit_test_treemap};
 use gpui::{
     Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, canvas, div, point,
     prelude::*, px, quad, size,
@@ -14,6 +15,7 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
 
     let metric = app.settings.size_metric;
     let hovered = app.hovered_node;
+    let hovered_other = app.hovered_other;
     let current_root = app.current_root;
     let tree_gen = app.tree_generation;
     let bounds_cell = app.treemap_bounds.clone();
@@ -26,17 +28,22 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
     let cache_click = cache;
     let tree_for_prepaint = tree.clone();
 
-    let hover_banner = hovered
-        .filter(|id| tree.is_live(*id))
-        .map(|id| {
-            format!(
-                "{} · {} ({})",
-                tree.name(id),
-                format_bytes(tree.size_of(id, metric)),
-                tree.node(id).category.label()
-            )
-        })
-        .unwrap_or_else(|| "Hover a block to inspect · Click to open folder".to_string());
+    let hover_banner = if let Some((_, count, size)) = hovered_other {
+        format!(
+            "Other items ({}) · {}",
+            format_count(count as u64),
+            format_bytes(size)
+        )
+    } else if let Some(id) = hovered.filter(|id| tree.is_live(*id)) {
+        format!(
+            "{} · {} ({})",
+            tree.name(id),
+            format_bytes(tree.size_of(id, metric)),
+            tree.node(id).category.label()
+        )
+    } else {
+        "Hover a block to inspect · Click to open folder".to_string()
+    };
 
     div()
         .flex_1()
@@ -46,10 +53,18 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
         .gap_2()
         .child(
             div()
+                .id("treemap-chart")
                 .flex_1()
                 .min_h_0()
                 .relative()
-                .cursor_pointer()
+                .when(hovered_other.is_none(), |d| d.cursor_pointer())
+                .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                    if !inside && (this.hovered_node.is_some() || this.hovered_other.is_some()) {
+                        this.hovered_node = None;
+                        this.hovered_other = None;
+                        cx.notify();
+                    }
+                }))
                 .rounded(px(8.0))
                 .overflow_hidden()
                 .child(
@@ -80,26 +95,31 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                         move |bounds, rects, window, _| {
                             for rect in rects {
                                 let mut bg = p.category_color(rect.category);
-                                let is_hover = hovered == Some(rect.node_id);
+                                let is_hover = match rect.item {
+                                    ChartItem::Node(id) => hovered == Some(id),
+                                    ChartItem::Other { .. } => hovered_other.is_some(),
+                                };
                                 if is_hover {
                                     bg.l = (bg.l + 0.14).min(0.92);
                                 }
-                                let inset = 1.5_f32;
+                                let inset = 1.5_f32.min(rect.w.min(rect.h) * 0.15);
+                                let half_short_side = rect.w.min(rect.h) * 0.5 - inset;
                                 let q_bounds = Bounds {
                                     origin: point(
                                         bounds.origin.x + px(rect.x + inset),
                                         bounds.origin.y + px(rect.y + inset),
                                     ),
-                                    size: size(
-                                        px((rect.w - inset * 2.0).max(1.0)),
-                                        px((rect.h - inset * 2.0).max(1.0)),
-                                    ),
+                                    size: size(px(rect.w - inset * 2.0), px(rect.h - inset * 2.0)),
                                 };
                                 window.paint_quad(quad(
                                     q_bounds,
-                                    px(4.0),
+                                    px(4.0_f32.min(half_short_side)),
                                     bg,
-                                    if is_hover { px(1.5) } else { px(0.0) },
+                                    if is_hover {
+                                        px(1.5_f32.min(half_short_side))
+                                    } else {
+                                        px(0.0)
+                                    },
                                     p.text_primary,
                                     Default::default(),
                                 ));
@@ -112,9 +132,19 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                     let b = bounds_hover.get();
                     let lx = f32::from(ev.position.x - b.origin.x);
                     let ly = f32::from(ev.position.y - b.origin.y);
-                    let next = hit_test_treemap(&cache_hover.borrow().rects, lx, ly);
-                    if this.hovered_node != next {
+                    let cache = cache_hover.borrow();
+                    let (next, other) = match treemap_rect_at(&cache.rects, lx, ly) {
+                        Some(rect) => match rect.item {
+                            ChartItem::Node(id) => (Some(id), None),
+                            ChartItem::Other { parent, count } => {
+                                (None, Some((parent, count, rect.size)))
+                            }
+                        },
+                        None => (None, None),
+                    };
+                    if this.hovered_node != next || this.hovered_other != other {
                         this.hovered_node = next;
+                        this.hovered_other = other;
                         cx.notify();
                     }
                 }))
@@ -124,7 +154,9 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                         let b = bounds_click.get();
                         let lx = f32::from(ev.position.x - b.origin.x);
                         let ly = f32::from(ev.position.y - b.origin.y);
-                        if let Some(id) = hit_test_treemap(&cache_click.borrow().rects, lx, ly) {
+                        // Opening a folder invalidates the cache, so release the read borrow first.
+                        let hit = hit_test_treemap(&cache_click.borrow().rects, lx, ly);
+                        if let Some(id) = hit {
                             this.drill_into(id, cx);
                         }
                     }),
