@@ -325,8 +325,9 @@ fn cmd_dupes(path: PathBuf, min_size_mb: u64) -> anyhow::Result<()> {
         .map(|g| g.reclaimable_bytes)
         .fold(0, u64::saturating_add);
     println!(
-        "Found {} duplicate groups · estimated {} reclaimable on disk (min size: {} MiB)",
+        "Found {} duplicate {} · estimated {} reclaimable on disk (min size: {} MiB)",
         groups.len(),
+        if groups.len() == 1 { "group" } else { "groups" },
         format_bytes(total_reclaimable),
         min_size_mb.max(1)
     );

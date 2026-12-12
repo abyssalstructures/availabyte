@@ -72,7 +72,7 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                         .child("Exact Duplicate Finder (BLAKE3)"),
                                 )
                                 .child(div().text_xs().text_color(p.text_secondary).child(format!(
-                                    "3-stage pipeline: exact size → partial 32 KB hash → full parallel BLAKE3 (min file size: {} MB).",
+                                    "Compare files of at least {} MiB. Keep the newest copy in each group.",
                                     app.settings.min_dupe_size_mb
                                 ))),
                         )
@@ -84,8 +84,9 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                 .when(live_group_count > 0, |d| {
                                     d.child(pill_badge(
                                         format!(
-                                            "{} groups · est. {} reclaimable",
-                                            live_group_count,
+                                            "{} {} · est. {} reclaimable",
+                                            format_count(live_group_count as u64),
+                                            if live_group_count == 1 { "group" } else { "groups" },
                                             format_bytes(total_reclaimable)
                                         ),
                                         p.warning_soft,
@@ -226,18 +227,45 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                     .py_2()
                                     .rounded(px(6.0))
                                     .bg(p.warning_soft)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
                                     .text_xs()
                                     .text_color(p.warning)
-                                    .truncate()
-                                    .child(format!(
-                                        "To keep the newest copy, first unstage its folder {}",
-                                        tree.full_path(folder).display()
-                                    )),
+                                    .child(
+                                        div().flex_1().min_w_0().truncate().child(format!(
+                                            "The newest copy is inside a staged folder · {}",
+                                            tree.full_path(folder).display()
+                                        )),
+                                    )
+                                    .when(!app.is_trashing, |d| {
+                                        d.child(
+                                            div()
+                                                .id(("unstage-dupe-folder", g_idx))
+                                                .flex_none()
+                                                .px_2()
+                                                .py(px(3.0))
+                                                .rounded(px(6.0))
+                                                .bg(p.card)
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(p.hover))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if !this.is_trashing && this.staged_nodes.remove(&folder) {
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                )
+                                                .child("Unstage folder"),
+                                        )
+                                    }),
                             )
                         })
                         .children(group.nodes.iter().copied().enumerate().map(|(n_idx, nid)| {
                             let path_str = tree.full_path(nid).to_string_lossy().into_owned();
                             let staged = app.staged_nodes.contains(&nid);
+                            let in_staged_folder = staged_ancestor(&tree, nid, &app.staged_nodes).is_some();
                             let uid = (g_idx << 20) | (n_idx & 0xF_FFFF);
 
                             div()
@@ -294,7 +322,10 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                                 )
                                                 .child("Reveal"),
                                         )
-                                        .child(
+                                        .child(if in_staged_folder {
+                                            pill_badge("Folder staged", p.warning_soft, p.warning)
+                                                .into_any_element()
+                                        } else {
                                             div()
                                                 .id(("dupe-stage", uid))
                                                 .px_2()
@@ -316,8 +347,9 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                                         this.toggle_stage(nid, cx);
                                                     }),
                                                 )
-                                                .child(if staged { "Staged" } else { "Stage" }),
-                                        ),
+                                                .child(if staged { "Staged" } else { "Stage" })
+                                                .into_any_element()
+                                        }),
                                 )
                         }))
                 })),

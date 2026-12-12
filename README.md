@@ -86,7 +86,7 @@ availabyte snapshot diff <old_id> <new_id>
 
 Filtered scans print full paths so you can tell files with the same name apart. JSON reports include `total_matches` before the `--top` limit. With an empty query this counts the immediate children of the scan root. Use `--top 0 --json` for totals without a list of entries.
 
-Duplicate groups list the newest copy first. Ties go to the first path in lexical order. Estimated savings add up the space on disk used by the remaining copies, which can differ from their logical sizes. **Stage Extras (Keep Newest)** unstages the newest file if needed. If one of its parent folders is staged, unstage that folder first. Moving files to the OS trash may not free space until you empty it.
+Duplicate groups list the newest copy first. Ties go to the first path in lexical order. Estimated savings add up the space on disk used by the remaining copies, which can differ from their logical sizes. **Stage Extras (Keep Newest)** unstages the newest file if needed. If a parent folder is staged, choose **Unstage folder** in the warning before staging the extras. Moving files to the OS trash may not free space until you empty it.
 
 ## Search query syntax
 
