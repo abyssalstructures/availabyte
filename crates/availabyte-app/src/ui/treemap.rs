@@ -103,6 +103,7 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                     bg.l = (bg.l + 0.14).min(0.92);
                                 }
                                 let inset = 1.5_f32.min(rect.w.min(rect.h) * 0.15);
+                                let half_short_side = rect.w.min(rect.h) * 0.5 - inset;
                                 let q_bounds = Bounds {
                                     origin: point(
                                         bounds.origin.x + px(rect.x + inset),
@@ -112,9 +113,13 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                                 };
                                 window.paint_quad(quad(
                                     q_bounds,
-                                    px(4.0),
+                                    px(4.0_f32.min(half_short_side)),
                                     bg,
-                                    if is_hover { px(1.5) } else { px(0.0) },
+                                    if is_hover {
+                                        px(1.5_f32.min(half_short_side))
+                                    } else {
+                                        px(0.0)
+                                    },
                                     p.text_primary,
                                     Default::default(),
                                 ));
@@ -149,7 +154,9 @@ pub fn render_treemap(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> i
                         let b = bounds_click.get();
                         let lx = f32::from(ev.position.x - b.origin.x);
                         let ly = f32::from(ev.position.y - b.origin.y);
-                        if let Some(id) = hit_test_treemap(&cache_click.borrow().rects, lx, ly) {
+                        // Opening a folder invalidates the cache, so release the read borrow first.
+                        let hit = hit_test_treemap(&cache_click.borrow().rects, lx, ly);
+                        if let Some(id) = hit {
                             this.drill_into(id, cx);
                         }
                     }),
