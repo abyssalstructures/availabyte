@@ -1,0 +1,230 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - master
+      - experimental/macos
+      - experimental/linux
+  push:
+    branches:
+      - master
+      - experimental/macos
+      - experimental/linux
+  workflow_dispatch:
+    inputs:
+      run_macos:
+        description: "Run macOS job on manual dispatch"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Detect affected targets
+    runs-on: ubuntu-latest
+    outputs:
+      run_linux: ${{ steps.filter.outputs.run_linux }}
+      run_windows: ${{ steps.filter.outputs.run_windows }}
+      run_macos: ${{ steps.filter.outputs.run_macos }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute affected CI jobs
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "run_linux=true" >> "$GITHUB_OUTPUT"
+            echo "run_windows=true" >> "$GITHUB_OUTPUT"
+            echo "run_macos=${{ inputs.run_macos }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            TARGET_BRANCH="${{ github.base_ref }}"
+            CHANGED_FILES=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
+          else
+            TARGET_BRANCH="${{ github.ref_name }}"
+            BEFORE_SHA="${{ github.event.before }}"
+            if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+              CHANGED_FILES="Cargo.toml"
+            else
+              CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "${{ github.sha }}")
+            fi
+          fi
+
+          echo "Target branch: $TARGET_BRANCH"
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+
+          shared=false
+          windows_only=false
+          linux_only=false
+          macos_only=false
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            if [[ "$file" =~ ^(Cargo\.toml|Cargo\.lock|crates/availabyte-(core|cli|app)/|crates/availabyte-platform/(Cargo\.toml|src/(lib|fallback_walker|unix)\.rs)|\.github/workflows/ci\.yml) ]]; then
+              shared=true
+            fi
+            if [[ "$file" =~ ^(crates/availabyte-platform/src/windows/|crates/availabyte-app/build\.rs) ]]; then
+              windows_only=true
+            fi
+            if [[ "$file" =~ ^(crates/availabyte-platform/src/linux|packaging/linux/) ]]; then
+              linux_only=true
+            fi
+            if [[ "$file" =~ ^(crates/availabyte-platform/src/(macos|unix_walker)|packaging/macos/) ]]; then
+              macos_only=true
+            fi
+          done <<< "$CHANGED_FILES"
+
+          run_linux=false
+          run_windows=false
+          run_macos=false
+
+          if [[ "$linux_only" == "true" ]] || { [[ "$shared" == "true" ]] && { [[ "$TARGET_BRANCH" == "master" || "$TARGET_BRANCH" == "experimental/linux" ]]; }; }; then
+            run_linux=true
+          fi
+
+          if [[ "$windows_only" == "true" ]] || { [[ "$shared" == "true" ]] && [[ "$TARGET_BRANCH" == "master" ]]; }; then
+            run_windows=true
+          fi
+
+          has_macos_label="${{ contains(github.event.pull_request.labels.*.name, 'ci:macos') }}"
+          if [[ "$shared" == "true" || "$macos_only" == "true" ]]; then
+            if [[ "$TARGET_BRANCH" == "experimental/macos" ]] || [[ "$has_macos_label" == "true" ]]; then
+              run_macos=true
+            elif [[ "${{ github.event_name }}" == "push" && "$TARGET_BRANCH" == "master" ]] && { [[ -f "crates/availabyte-platform/src/macos.rs" || -d "crates/availabyte-platform/src/macos" ]]; }; then
+              run_macos=true
+            fi
+          fi
+
+          echo "run_linux=$run_linux" >> "$GITHUB_OUTPUT"
+          echo "run_windows=$run_windows" >> "$GITHUB_OUTPUT"
+          echo "run_macos=$run_macos" >> "$GITHUB_OUTPUT"
+          echo "Decisions -> linux=$run_linux windows=$run_windows macos=$run_macos"
+
+  linux:
+    name: Linux
+    needs: changes
+    if: needs.changes.outputs.run_linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libssl-dev libvulkan-dev \
+            libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run strict clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+  windows:
+    name: Windows
+    needs: changes
+    if: needs.changes.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run strict clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+  macos:
+    name: macOS
+    needs: changes
+    if: needs.changes.outputs.run_macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run strict clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+      - name: Verify macOS app bundle script
+        if: hashFiles('packaging/macos/bundle.sh') != ''
+        run: sh ./packaging/macos/bundle.sh
+
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    needs: [changes, linux, windows, macos]
+    if: always()
+    steps:
+      - name: Check job outcomes
+        shell: bash
+        run: |
+          for result in "${{ needs.changes.result }}" "${{ needs.linux.result }}" "${{ needs.windows.result }}" "${{ needs.macos.result }}"; do
+            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
+              echo "CI failed: job outcome was '$result'" >&2
+              exit 1
+            fi
+          done
