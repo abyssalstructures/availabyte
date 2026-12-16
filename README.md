@@ -111,7 +111,7 @@ Combine filters with spaces. All conditions must hold, except that multiple exte
 | `Ctrl+K` / `⌘K` | Focus search bar |
 | `Ctrl+,` / `⌘,` | Open Settings |
 | `1` / `2` | Switch between Sunburst and Treemap views |
-| `Backspace` | Navigate up to parent folder (when search is unfocused) |
+| `Backspace` | Go up one folder in Overview when search is unfocused and no confirmation is open. On a Mac, use `⌫` (Delete). |
 | `Esc` | Close confirmation modal or clear search |
 | `Ctrl+Q` / `⌘Q` | Quit application (experimental Linux / macOS branches) |
 
