@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::tree::{DiskTree, NodeId};
@@ -71,18 +73,46 @@ impl CacheType {
 
     /// Some stores contain complete packages. Removing a package's internal
     /// files individually would corrupt the store. Models are always separate.
-    pub(crate) fn owns(self, nested: Self) -> bool {
+    pub fn owns(self, nested: Self) -> bool {
         self == nested
             || self == Self::LocalModels
             || (nested != Self::LocalModels
                 && matches!(self, Self::PackageDownloads | Self::Gradle | Self::NuGet))
             || (matches!(
                 self,
-                Self::PythonEnvironments | Self::BuildOutputs | Self::NodeModules
+                Self::PythonEnvironments | Self::BuildOutputs | Self::NodeModules | Self::WebBuilds
             ) && matches!(
                 nested,
                 Self::NodeModules | Self::PythonBytecode | Self::WebBuilds
             ))
+    }
+
+    /// A custom scan can start inside a store, above which there are no nodes
+    /// in the scan tree. Apply the same ownership rules to the path itself.
+    pub fn containing(path: &Path) -> Option<Self> {
+        fn dir_name(path: &Path) -> Option<&str> {
+            path.file_name()?.to_str()
+        }
+
+        let mut store = None;
+        for dir in path.ancestors() {
+            let Some(name) = dir_name(dir) else {
+                continue;
+            };
+            let parent = dir.parent();
+            if let Some(outer) = Self::for_directory(
+                parent
+                    .and_then(Path::parent)
+                    .and_then(dir_name)
+                    .unwrap_or(""),
+                parent.and_then(dir_name).unwrap_or(""),
+                name,
+            ) && store.is_none_or(|inner| outer.owns(inner))
+            {
+                store = Some(outer);
+            }
+        }
+        store
     }
 
     /// Match only specific subdirectories of shared homes such as .cache,

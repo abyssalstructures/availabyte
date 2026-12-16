@@ -40,7 +40,7 @@ pub fn analyze_insights(
 ) -> Vec<InsightGroup> {
     // A custom scan can start inside a cache. Its root is never a cleanup
     // target, and its files must not be suggested under another rule.
-    if !tree.is_live(root) || inside_cache(&tree.full_path(root)) {
+    if !tree.is_live(root) || CacheType::containing(&tree.full_path(root)).is_some() {
         return Vec::new();
     }
     let mut cold_files = Vec::new();
@@ -145,26 +145,6 @@ fn is_installer(name: &str) -> bool {
         ["exe", "msi", "msix", "iso", "dmg", "deb", "rpm"]
             .iter()
             .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-    })
-}
-
-fn inside_cache(path: &Path) -> bool {
-    path.ancestors().any(|dir| {
-        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
-            return false;
-        };
-        let parent = dir
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        let grandparent = dir
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        CacheType::for_directory(grandparent, parent, name).is_some()
     })
 }
 
@@ -431,7 +411,10 @@ mod tests {
                 group(&groups, CacheType::PackageDownloads).items,
                 [download]
             );
-            assert!(inside_cache(&Path::new(home).join("llama.cpp/models")));
+            assert_eq!(
+                CacheType::containing(&Path::new(home).join("llama.cpp/models")),
+                Some(CacheType::LocalModels)
+            );
         }
         let mut tree = DiskTree::new_with_root("home".into());
         let appdata = dir(&mut tree, NodeId::ROOT, "AppData");
@@ -515,6 +498,23 @@ mod tests {
                 .iter()
                 .any(|g| g.kind == InsightKind::Cache(CacheType::LocalModels))
         );
+    }
+
+    #[test]
+    fn standalone_web_builds_own_bundled_dependencies_but_never_models() {
+        let mut tree = DiskTree::new_with_root("home".into());
+        let next = folder_with_file(&mut tree, NodeId::ROOT, ".next", 25);
+        let output = dir(&mut tree, next, "standalone");
+        folder_with_file(&mut tree, output, "node_modules", 12);
+        tree.finalize();
+        let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(group(&groups, CacheType::WebBuilds).items, [next]);
+        assert_eq!(groups[0].total_bytes, 37 * MB);
+        let home = dir(&mut tree, output, ".ollama");
+        folder_with_file(&mut tree, home, "models", 1);
+        tree.finalize();
+        assert!(analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW).is_empty());
     }
 
     #[test]

@@ -1758,6 +1758,14 @@ fn unstage_cache_type(tree: &DiskTree, kind: CacheType, staged: &mut HashSet<Nod
     if staged.is_empty() {
         return;
     }
+    let root_store = CacheType::containing(&tree.root_path);
+    if root_store == Some(kind) {
+        staged.clear();
+        return;
+    }
+    if root_store.is_some_and(|owner| owner.owns(kind)) {
+        return;
+    }
     let folders: HashSet<_> = tree
         .cache_folders()
         .filter_map(|(id, ty)| (ty == kind).then_some(id))
@@ -1880,6 +1888,25 @@ mod insight_tests {
         tree.mark_removed(group.items[0]);
         stage_suggestions(&tree, group, &settings, usize::MAX, &mut staged);
         assert_eq!(staged, group.items[1..].iter().copied().collect());
+    }
+
+    #[test]
+    fn excluding_the_store_containing_a_custom_scan_unstages_its_files() {
+        for (root, kind) in [
+            ("project/node_modules", CacheType::NodeModules),
+            ("home/.ollama/models/blobs", CacheType::LocalModels),
+            ("home/.cache/yarn/v6/pkg/node_modules", CacheType::PackageDownloads),
+            ("project/.next/standalone/node_modules", CacheType::WebBuilds),
+        ] {
+            let mut tree = DiskTree::new_with_root(root.into());
+            let file = tree.add_child(NodeId::ROOT, "file", 1, 1, 1, NodeFlags::NONE);
+            tree.finalize();
+            let mut staged = HashSet::from([file]);
+            unstage_cache_type(&tree, CacheType::Gradle, &mut staged);
+            assert!(staged.contains(&file));
+            unstage_cache_type(&tree, kind, &mut staged);
+            assert!(staged.is_empty());
+        }
     }
 
     #[test]
