@@ -1,4 +1,6 @@
-use availabyte_core::{RowDensity, ScanEnginePref, SizeMetric, ThemeMode, VizMode, settings_path};
+use availabyte_core::{
+    CacheType, RowDensity, ScanEnginePref, SizeMetric, ThemeMode, VizMode, settings_path,
+};
 use gpui::{Context, FontWeight, MouseButton, div, prelude::*, px};
 
 use crate::state::AvailabyteApp;
@@ -319,6 +321,7 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .flex_col()
                 .gap_4()
                 .child(section_title("Cleanup & Safety", p))
+                .child(cache_preferences(app, cx))
                 .child(setting_row(
                     if cfg!(windows) {
                         "Confirm Before Recycle Bin"
@@ -437,6 +440,66 @@ pub fn render_settings(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
             cx,
         ))
         .into_any_element()
+}
+
+fn cache_preferences(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> impl IntoElement {
+    let p = app.palette();
+    div()
+        .pt_2()
+        .border_t_1()
+        .border_color(p.border_subtle)
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("Cache suggestions"))
+        .child(div().text_xs().text_color(p.text_secondary).child(
+            "Checked types appear in cleanup suggestions on all drives. Unchecking a type also unstages matching items and their parent folders.",
+        ))
+        .child(
+            div().flex().flex_wrap().gap_2().children(
+                CacheType::ALL.into_iter().enumerate().map(|(index, kind)| {
+                    let enabled = !app.settings.excluded_cache_types.contains(&kind);
+                    div()
+                        .id(("cache-pref", index))
+                        .role(gpui::Role::CheckBox)
+                        .aria_label(if app.is_trashing {
+                            format!("{} (unavailable during cleanup)", kind.label())
+                        } else {
+                            kind.label().to_string()
+                        })
+                        .aria_toggled(enabled.into())
+                        .when(app.is_trashing, |d| d.opacity(0.5))
+                        .w(px(190.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(p.card_alt)
+                        .text_xs()
+                        .text_color(if enabled { p.text_primary } else { p.text_secondary })
+                        .when(!app.is_trashing, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(p.hover)).on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_cache_type(kind, cx))
+                            )
+                        })
+                        .child(
+                            div()
+                                .size(px(15.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(if enabled { p.accent } else { p.text_muted })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(enabled, |d| d.bg(p.accent).text_color(gpui::white()).child("✓")),
+                        )
+                        .child(kind.label())
+                }),
+            ),
+        )
 }
 
 fn section_title(title: &'static str, p: crate::theme::ThemePalette) -> impl IntoElement {

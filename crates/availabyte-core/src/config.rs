@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+
+use crate::cache::CacheType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
@@ -111,11 +114,26 @@ pub struct AppSettings {
     pub scan_engine: ScanEnginePref,
     pub row_density: RowDensity,
     pub confirm_before_trash: bool,
+    #[serde(deserialize_with = "read_cache_exclusions")]
+    pub excluded_cache_types: BTreeSet<CacheType>,
     pub show_system_hints: bool,
     pub min_dupe_size_mb: u64,
     pub sidebar_width: f32,
     pub overview_top_height: f32,
     pub suggestions_width: f32,
+}
+
+// Ports can add cache types independently. An unfamiliar key must not reset
+// the rest of the settings, including explicit exclusions for known types.
+fn read_cache_exclusions<'de, D>(deserializer: D) -> Result<BTreeSet<CacheType>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }
 
 impl Default for AppSettings {
@@ -127,6 +145,7 @@ impl Default for AppSettings {
             scan_engine: ScanEnginePref::AutoMft,
             row_density: RowDensity::Comfortable,
             confirm_before_trash: true,
+            excluded_cache_types: BTreeSet::from([CacheType::LocalModels]),
             show_system_hints: true,
             min_dupe_size_mb: 10,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
@@ -221,4 +240,44 @@ pub fn save_settings(settings: &AppSettings) -> anyhow::Result<PathBuf> {
     let json = serde_json::to_string_pretty(settings)?;
     write_file_atomic(&path, &json)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfamiliar_cache_keys_preserve_other_preferences_and_known_exclusions() {
+        let settings: AppSettings = serde_json::from_str(
+            r#"{"theme":"Light","excluded_cache_types":["node_modules","newer_port_cache"]}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.theme, ThemeMode::Light);
+        assert_eq!(
+            settings.excluded_cache_types,
+            BTreeSet::from([CacheType::NodeModules])
+        );
+    }
+
+    #[test]
+    fn old_settings_protect_local_models_and_save_explicit_choices() {
+        let mut settings: AppSettings = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
+        assert_eq!(settings.theme, ThemeMode::Light);
+        assert_eq!(
+            settings.excluded_cache_types,
+            BTreeSet::from([CacheType::LocalModels])
+        );
+        settings
+            .excluded_cache_types
+            .remove(&CacheType::LocalModels);
+        settings.excluded_cache_types.insert(CacheType::NodeModules);
+        settings.reset_layout();
+        let json = serde_json::to_string(&settings).unwrap();
+        let loaded: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            loaded.excluded_cache_types,
+            BTreeSet::from([CacheType::NodeModules])
+        );
+        assert_eq!(loaded.theme, ThemeMode::Light);
+    }
 }
