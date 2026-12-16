@@ -97,7 +97,7 @@ Choose **Exclude type** to leave that type out of Overview, the review total, an
 
 **Local LLM caches are excluded by default.** Availabyte recognizes model stores by their folder layout, including `.ollama/models`, `.lmstudio/models`, `lm-studio/models`, and Hugging Face `hub/models--…` repositories. It also recognizes `llama.cpp` folders under `.cache`, `AppData/Local`, or `Library/Caches`. Custom storage paths may go unrecognized. Check the paths before staging, especially if you keep your own models.
 
-Smart Insights keeps package stores together. For example, `node_modules` inside Yarn's download cache belongs to **Package downloads**. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
+Smart Insights keeps package stores together. For example, `node_modules` inside Yarn's download cache follows the **Package downloads** setting, and bytecode inside a virtual environment follows **Python environments**. Model stores always stay separate. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
 
 ## Search query syntax
 

@@ -174,10 +174,7 @@ fn cache_groups(tree: &DiskTree, root: NodeId, metric: SizeMetric) -> Vec<Insigh
     for (id, kind) in tree.cache_folders() {
         let mut parent = tree.node(id).parent;
         while !parent.is_none() && parent != root {
-            if let Some(outer) = tree.cache_type(parent) {
-                if outer.owns(kind) {
-                    break;
-                }
+            if tree.cache_type(parent).is_some() {
                 // Even a tiny protected store must block staging its parent.
                 mixed.insert(parent);
             }

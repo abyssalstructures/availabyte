@@ -1883,6 +1883,24 @@ mod insight_tests {
     }
 
     #[test]
+    fn changing_an_internal_dependency_type_does_not_unstage_its_package_store() {
+        let mut tree = DiskTree::new_with_root("home".into());
+        let cache = tree.add_child(NodeId::ROOT, ".cache", 0, 0, 1, NodeFlags::IS_DIR);
+        let yarn = tree.add_child(cache, "yarn", 0, 0, 1, NodeFlags::IS_DIR);
+        let contents = tree.add_child(yarn, "node_modules", 0, 0, 1, NodeFlags::IS_DIR);
+        let project = tree.add_child(NodeId::ROOT, "node_modules", 0, 0, 1, NodeFlags::IS_DIR);
+        for folder in [contents, project] {
+            tree.add_child(folder, "main.js", 8 << 20, 8 << 20, 1, NodeFlags::NONE);
+        }
+        tree.finalize();
+        let mut staged = HashSet::from([yarn, project]);
+        unstage_cache_type(&tree, CacheType::NodeModules, &mut staged);
+        assert_eq!(staged, HashSet::from([yarn]));
+        unstage_cache_type(&tree, CacheType::PackageDownloads, &mut staged);
+        assert!(staged.is_empty());
+    }
+
+    #[test]
     fn excluding_after_a_metric_switch_clears_a_now_hidden_suggestion() {
         let mut tree = DiskTree::new_with_root("root".into());
         let project = tree.add_child(NodeId::ROOT, "project", 0, 0, 1, NodeFlags::IS_DIR);

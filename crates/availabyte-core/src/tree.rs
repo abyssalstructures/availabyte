@@ -235,12 +235,27 @@ impl DiskTree {
         }
     }
 
+    /// Both suggestions and exclusions operate on independently managed stores.
+    /// For example, Yarn's internal node_modules follows the Yarn cache setting.
     pub fn cache_folders(&self) -> impl Iterator<Item = (NodeId, CacheType)> + '_ {
-        self.cache_folders
-            .keys()
-            .copied()
-            .filter(|&id| id != NodeId::ROOT && self.is_live(id))
-            .filter_map(|id| Some((id, self.cache_type(id)?)))
+        self.cache_folders.keys().filter_map(|&id| {
+            if id == NodeId::ROOT || self.node(id).is_removed() {
+                return None;
+            }
+            let kind = self.cache_type(id)?;
+            let mut parent = self.node(id).parent;
+            while !parent.is_none() {
+                if self.node(parent).is_removed()
+                    || self
+                        .cache_type(parent)
+                        .is_some_and(|outer| outer.owns(kind))
+                {
+                    return None;
+                }
+                parent = self.node(parent).parent;
+            }
+            Some((id, kind))
+        })
     }
 
     pub fn is_live(&self, id: NodeId) -> bool {
