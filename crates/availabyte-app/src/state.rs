@@ -1473,9 +1473,20 @@ impl AvailabyteApp {
     }
 }
 
+fn suggestions_width_limit(viewport: f32, sidebar: f32) -> f32 {
+    // Reserve a usable chart including its navigation, both dividers and
+    // the two 20 px workspace insets. Keep the existing pane limits.
+    let available = viewport - sidebar - 6.0 - 40.0 - 10.0;
+    (available - 320.0).clamp(240.0, 640.0)
+}
+
 impl Render for AvailabyteApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
+        let width_limit = suggestions_width_limit(
+            f32::from(window.viewport_size().width),
+            self.settings.sidebar_width,
+        );
         let show_staging = self.staged_summary().0 > 0 || self.is_trashing;
         let dragging_sidebar = matches!(
             self.active_resize.map(|r| r.target),
@@ -1486,7 +1497,7 @@ impl Render for AvailabyteApp {
             .id("availabyte-root")
             .track_focus(&self.root_focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if let Some(sb) = this.active_scrollbar.clone() {
                     if ev.pressed_button != Some(MouseButton::Left) {
                         this.active_scrollbar = None;
@@ -1524,8 +1535,9 @@ impl Render for AvailabyteApp {
                             (drag.start_value + dy).clamp(200.0, 640.0);
                     }
                     ResizeTarget::SuggestionsWidth => {
+                        // A smaller window may show less than the saved width.
                         this.settings.suggestions_width =
-                            (drag.start_value - dx).clamp(240.0, 640.0);
+                            (drag.start_value.min(width_limit) - dx).clamp(240.0, width_limit);
                     }
                 }
                 cx.notify();
@@ -1603,7 +1615,12 @@ impl Render for AvailabyteApp {
                             .p_5()
                             .child(match self.active_tab {
                                 NavTab::Overview => {
-                                    ui::overview::render_overview(self, cx).into_any_element()
+                                    ui::overview::render_overview(
+                                        self,
+                                        self.settings.suggestions_width.min(width_limit),
+                                        cx,
+                                    )
+                                    .into_any_element()
                                 }
                                 NavTab::Insights => {
                                     ui::insights::render_insights(self, cx).into_any_element()
@@ -1686,6 +1703,13 @@ fn stage_extras(tree: &DiskTree, nodes: &[NodeId], staged: &mut HashSet<NodeId>)
 mod tests {
     use super::*;
     use availabyte_core::NodeFlags;
+
+    #[test]
+    fn narrow_windows_reserve_space_for_chart_navigation() {
+        assert_eq!(suggestions_width_limit(1380.0, 252.0), 640.0);
+        assert_eq!(suggestions_width_limit(1032.0, 252.0), 404.0);
+        assert_eq!(suggestions_width_limit(1032.0, 420.0), 240.0);
+    }
 
     #[test]
     fn up_follows_live_parents_and_stops_at_the_scan_root() {

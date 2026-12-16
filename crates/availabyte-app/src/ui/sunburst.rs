@@ -237,6 +237,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
         .child(
             div()
                 .w(px(184.0))
+                .max_w(gpui::relative(0.5))
                 .flex_none()
                 .overflow_hidden()
                 .flex()
