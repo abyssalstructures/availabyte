@@ -54,7 +54,7 @@ pub fn render_overview(
     let cloud_disclaimer = app.active_volume_disclaimer();
 
     let table_scroll_handle = app.table_scroll.0.borrow().base_handle.clone();
-    let compact_suggestions = app.settings.suggestions_width < 360.0;
+    let compact_suggestions = suggestions_width < 360.0;
     let dragging_suggestions = matches!(
         app.active_resize.map(|r| r.target),
         Some(ResizeTarget::SuggestionsWidth)
