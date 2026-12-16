@@ -30,8 +30,9 @@ Every number separates true physical storage (**Size on Disk**) from apparent si
 - **Sub-second NTFS `$MFT` scanning.** When run elevated on Windows NTFS volumes, Availabyte reads the raw Master File Table sequentially, falling back automatically to parallel Win32 (`FindFirstFileExW`) or parallel Unix directory traversal.
 - **True disk-space accuracy.** Distinguishes **Size on Disk (Allocated)** from **Logical Size**, identifies cloud-only placeholders (such as OneDrive Files On-Demand and macOS `SF_DATALESS` at `0 B` on disk), deduplicates hardlinks, detects compressed and sparse files, and estimates hidden/VSS space.
 - **Hardware-accelerated GPUI interface.** Dark and Light themes, interactive Sunburst and flat Squarified Treemap views, virtualized file table, resizable panes, and instant search filtering (`Ctrl+K` / `⌘K`).
+- **Folder navigation.** Open a folder in either chart, then select **↑ Up one level** above the chart or press **Backspace** to return to its parent. In Sunburst you can also click the center. Navigation stops at the folder or drive you scanned.
 - **Large folder breakdowns.** Both charts group entries that are too small or too numerous to draw individually. Hover over **Other** to see the combined size and item count. The table still lists the individual entries.
-- **Actionable cleanup.** **Smart Insights** surfaces rebuildable dev/shader caches, large cold files, and old installers; a parallel **BLAKE3 Duplicate Finder** locates exact duplicates without false positives; **Snapshots & Diff** compares folder growth over time.
+- **Actionable cleanup.** **Smart Insights** groups [cache suggestions by type](#review-cache-suggestions) and flags large cold files and old installers. A parallel **BLAKE3 Duplicate Finder** locates exact duplicates. **Snapshots & Diff** compares folder growth over time.
 - **Safe by default.** Scanning is strictly read-only. Cleanup uses an explicit staging tray with confirmation before sending items to the OS Recycle Bin or Trash rather than deleting permanently.
 - **Companion CLI.** Run `availabyte` from a terminal for drive inventory, `--json` scan reports, duplicate discovery, and saved snapshots.
 - **Open source.** Pure Rust and licensed under the [Apache License 2.0](./LICENSE).
@@ -42,9 +43,9 @@ Pre-built binaries are published on [GitHub Releases](https://github.com/abyssal
 
 | Platform | Status | Release | Notes |
 | --- | --- | --- | --- |
-| Windows (`x86_64`) | **Primary** | [v0.2.0](https://github.com/abyssalstructures/availabyte/releases/tag/v0.2.0) | Built from `master`. Portable ZIP (`availabyte-app.exe` + `availabyte.exe`). Run elevated to enable raw NTFS `$MFT` acceleration. |
-| macOS (`arm64`) | **Experimental** | [v0.2.0-macos-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.2.0-macos-exp.1) | Built from `experimental/macos`. Ad-hoc signed `Availabyte.app` + CLI ZIP. See first-launch note below. |
-| Linux (`x86_64`) | **Experimental** | [v0.2.0-linux-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.2.0-linux-exp.1) | Built from `experimental/linux`. Ubuntu 24.04 (`glibc 2.39+`), Wayland & X11. Includes `./install.sh` for `~/.local/bin` + desktop entry. |
+| Windows (`x86_64`) | **Primary** | [v0.3.0](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.0) | Built from `master`. Portable ZIP (`availabyte-app.exe` + `availabyte.exe`). Run elevated to enable raw NTFS `$MFT` acceleration. |
+| macOS (`arm64`) | **Experimental** | [v0.3.0-macos-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.0-macos-exp.1) | Built from `experimental/macos`. Ad-hoc signed `Availabyte.app` + CLI ZIP. See first-launch note below. |
+| Linux (`x86_64`) | **Experimental** | [v0.3.0-linux-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.0-linux-exp.1) | Built from `experimental/linux`. Ubuntu 24.04 (`glibc 2.39+`), Wayland & X11. Includes `./install.sh` for `~/.local/bin` + desktop entry. |
 
 ### Platform notes
 
@@ -88,6 +89,18 @@ Filtered scans print full paths so you can tell files with the same name apart. 
 
 Duplicate groups list the newest copy first. Ties go to the first path in lexical order. Estimated savings add up the space on disk used by the remaining copies, which can differ from their logical sizes. **Stage Extras (Keep Newest)** unstages the newest file if needed. If a parent folder is staged, choose **Unstage folder** in the warning before staging the extras. Moving files to the OS trash may not free space until you empty it.
 
+## Review cache suggestions
+
+Select **Review** beside a suggestion to see its paths, sizes, and what removing the folders could affect. Smart Insights groups folders of at least 5 MiB by type and names the sources found in your scan. Each group initially shows up to 40 paths. **Show more** reveals the next batch. The group staging button applies only to the paths shown.
+
+Choose **Exclude type** to leave that type out of Overview, the review total, and the CLI's Smart Insights list across all drives. This also unstages matching folders, their contents, and any staged parent that would remove them, even if a folder is below the display threshold. Excluded groups stay available in **Smart Insights** for inspection. **Include type** restores suggestions without staging anything. To manage all types, go to **Settings → Cleanup & Safety → Cache suggestions**. Exclusions leave search results and manual file selection available.
+
+**Local LLM caches are excluded by default.** Availabyte recognizes model stores by their folder layout, including `.ollama/models`, `.lmstudio/models`, `lm-studio/models`, and Hugging Face `hub/models--…` repositories. It also recognizes `llama.cpp` folders under `.cache`, `AppData/Local`, or `Library/Caches`. Custom storage paths may go unrecognized. Check the paths before staging, especially if you keep your own models.
+
+Smart Insights keeps package stores together. For example, `node_modules` inside Yarn's download cache follows the **Package downloads** setting, and bytecode inside a virtual environment follows **Python environments**. Model stores always stay separate. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
+
+On macOS, Smart Insights also groups `Xcode/DerivedData`, CocoaPods dependencies, and Carthage caches. It recognizes `Pods` folders with a `Manifest.lock`, `Carthage/Build`, and downloads under `Library/Caches/CocoaPods` and `Library/Caches/org.carthage.CarthageKit`. It leaves Carthage source checkouts alone.
+
 ## Search query syntax
 
 Type in the search bar (`Ctrl+K` or `⌘K`) or pass `--query` to `availabyte scan`. Search covers the current folder and its descendants. The desktop initially shows the largest 500 matches and reports the full count. Use **Show more** to expand the list. Each row shows the containing folder, and hovering over the name shows the full path.
@@ -100,7 +113,7 @@ Combine filters with spaces. All conditions must hold, except that multiple exte
 | Extension | `ext:mp4`, `ext:zip` | Match file extension (leading `.` optional) |
 | Containing folder | `in:downloads`, `-in:cache` | Include or exclude entries by a substring of any parent folder name up to the scan root. |
 | Age | `age:>6m`, `age:<=7d`, `age:>=1y` | Match time since last modification (`s`, `h`, `d`, `w`, `m`, `y`) |
-| Type / Flag | `is:dir`, `is:file`, `is:cache`, `is:cloud` | Filter directories, files, rebuildable caches, or cloud placeholders |
+| Type / Flag | `is:dir`, `is:file`, `is:cache`, `is:cloud` | Filter directories, files, recognized cache folders, or cloud placeholders |
 | Name terms | `node_modules`, `backup` | Case-insensitive substring match against entry names |
 
 ## Keyboard shortcuts
@@ -110,7 +123,7 @@ Combine filters with spaces. All conditions must hold, except that multiple exte
 | `Ctrl+K` / `⌘K` | Focus search bar |
 | `Ctrl+,` / `⌘,` | Open Settings |
 | `1` / `2` | Switch between Sunburst and Treemap views |
-| `Backspace` | Navigate up to parent folder (when search is unfocused) |
+| `Backspace` | Go up one folder in Overview when search is unfocused and no confirmation is open. On a Mac, use `⌫` (Delete). |
 | `Esc` | Close confirmation modal or clear search |
 | `Ctrl+Q` / `⌘Q` | Quit application (experimental Linux / macOS branches) |
 
