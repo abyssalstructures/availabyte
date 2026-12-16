@@ -73,6 +73,7 @@ impl CacheType {
     /// files individually would corrupt the store. Models are always separate.
     pub(crate) fn owns(self, nested: Self) -> bool {
         self == nested
+            || self == Self::LocalModels
             || (nested != Self::LocalModels
                 && matches!(self, Self::PackageDownloads | Self::Gradle | Self::NuGet))
             || (matches!(

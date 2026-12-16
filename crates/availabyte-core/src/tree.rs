@@ -226,13 +226,21 @@ impl DiskTree {
     }
 
     pub(crate) fn cache_type(&self, id: NodeId) -> Option<CacheType> {
-        self.cache_folders.get(&id).copied()
+        let kind = *self.cache_folders.get(&id)?;
+        if self.node(id).is_cache() {
+            Some(kind)
+        } else {
+            // A build marker might have been moved to the trash since the scan.
+            cache_type_from_markers(self, id)
+        }
     }
 
-    pub fn cache_folders(&self, kind: CacheType) -> impl Iterator<Item = NodeId> + '_ {
-        self.cache_folders.iter().filter_map(move |(&id, &ty)| {
-            (ty == kind && id != NodeId::ROOT && self.is_live(id)).then_some(id)
-        })
+    pub fn cache_folders(&self) -> impl Iterator<Item = (NodeId, CacheType)> + '_ {
+        self.cache_folders
+            .keys()
+            .copied()
+            .filter(|&id| id != NodeId::ROOT && self.is_live(id))
+            .filter_map(|id| Some((id, self.cache_type(id)?)))
     }
 
     pub fn is_live(&self, id: NodeId) -> bool {

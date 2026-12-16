@@ -1737,7 +1737,10 @@ fn unstage_cache_type(tree: &DiskTree, kind: CacheType, staged: &mut HashSet<Nod
     if staged.is_empty() {
         return;
     }
-    let folders: HashSet<_> = tree.cache_folders(kind).collect();
+    let folders: HashSet<_> = tree
+        .cache_folders()
+        .filter_map(|(id, ty)| (ty == kind).then_some(id))
+        .collect();
     if folders.is_empty() {
         return;
     }

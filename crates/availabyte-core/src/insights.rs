@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::cache::CacheType;
@@ -32,12 +32,6 @@ impl InsightGroup {
     }
 }
 
-struct CacheFolder {
-    id: NodeId,
-    kind: CacheType,
-    contains_other_type: bool,
-}
-
 pub fn analyze_insights(
     tree: &DiskTree,
     root: NodeId,
@@ -49,45 +43,17 @@ pub fn analyze_insights(
     if !tree.is_live(root) || inside_cache(&tree.full_path(root)) {
         return Vec::new();
     }
-    let mut caches: Vec<CacheFolder> = Vec::new();
     let mut cold_files = Vec::new();
     let mut old_installers = Vec::new();
 
-    let min_cache_bytes = 5 * 1024 * 1024;
-
-    let mut stack = vec![(root, None::<usize>)];
-    while let Some((id, mut enclosing)) = stack.pop() {
+    // The cache index accounts for nested stores. Skip their subtrees here
+    // so their files never resurface as installers or cold files.
+    if tree.cache_type(root).is_some() {
+        return Vec::new();
+    }
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
         let node = tree.node(id);
-        if let Some(kind) = tree.cache_type(id) {
-            if id == root {
-                continue;
-            }
-            // Keep package internals together. A genuinely different nested
-            // cache may be excluded, even when it is below the display limit.
-            let same_target = enclosing.is_some_and(|index| caches[index].kind.owns(kind));
-            if !same_target {
-                if let Some(index) = enclosing {
-                    caches[index].contains_other_type = true;
-                }
-                if tree.size_of(id, metric) < min_cache_bytes {
-                    continue;
-                }
-                enclosing = Some(caches.len());
-                caches.push(CacheFolder {
-                    id,
-                    kind,
-                    contains_other_type: false,
-                });
-            }
-            // The contents of a model repository belong to that repository,
-            // even if it includes a package or build directory.
-            if kind == CacheType::LocalModels {
-                continue;
-            }
-        }
-
-        // Keep only directories on the stack. Files inside a cache must
-        // never reappear as cold files or installers.
         let mut cur = node.first_child;
         while !cur.is_none() {
             let child = tree.node(cur);
@@ -97,8 +63,10 @@ pub fn analyze_insights(
                 continue;
             }
             if child.is_dir() {
-                stack.push((child_id, enclosing));
-            } else if enclosing.is_none() && !child.is_cloud_only() && child.mtime_secs > 0 {
+                if tree.cache_type(child_id).is_none() {
+                    stack.push(child_id);
+                }
+            } else if !child.is_cloud_only() && child.mtime_secs > 0 {
                 let age = now_secs.saturating_sub(child.mtime_secs);
                 let size = tree.size_of(child_id, metric);
                 if age >= 365 * 86_400
@@ -116,7 +84,7 @@ pub fn analyze_insights(
     cold_files.sort_by_key(|a| std::cmp::Reverse(a.1));
     old_installers.sort_by_key(|a| std::cmp::Reverse(a.1));
 
-    let mut groups = cache_groups(tree, caches, metric);
+    let mut groups = cache_groups(tree, root, metric);
 
     if !cold_files.is_empty() {
         let total_bytes: u64 = cold_files.iter().map(|x| x.1).sum();
@@ -200,20 +168,33 @@ fn inside_cache(path: &Path) -> bool {
     })
 }
 
-fn cache_groups(
-    tree: &DiskTree,
-    caches: Vec<CacheFolder>,
-    metric: SizeMetric,
-) -> Vec<InsightGroup> {
+fn cache_groups(tree: &DiskTree, root: NodeId, metric: SizeMetric) -> Vec<InsightGroup> {
     let mut by_type: BTreeMap<CacheType, Vec<NodeId>> = BTreeMap::new();
-    for folder in caches {
-        if !folder.contains_other_type {
-            by_type.entry(folder.kind).or_default().push(folder.id);
+    let mut mixed = HashSet::new();
+    for (id, kind) in tree.cache_folders() {
+        let mut parent = tree.node(id).parent;
+        while !parent.is_none() && parent != root {
+            if let Some(outer) = tree.cache_type(parent) {
+                if outer.owns(kind) {
+                    break;
+                }
+                // Even a tiny protected store must block staging its parent.
+                mixed.insert(parent);
+            }
+            parent = tree.node(parent).parent;
+        }
+        if parent == root && tree.size_of(id, metric) >= 5 * 1024 * 1024 {
+            by_type.entry(kind).or_default().push(id);
         }
     }
+
     let mut groups = Vec::new();
     for (kind, mut items) in by_type {
-        items.sort_by_key(|&id| std::cmp::Reverse(tree.size_of(id, metric)));
+        items.retain(|id| !mixed.contains(id));
+        if items.is_empty() {
+            continue;
+        }
+        items.sort_by_key(|&id| (std::cmp::Reverse(tree.size_of(id, metric)), id));
         let total_bytes = items
             .iter()
             .map(|&id| tree.size_of(id, metric))
@@ -527,6 +508,16 @@ mod tests {
         assert_eq!(dependencies.items, [outer]);
         assert_eq!(dependencies.total_bytes, 27 * MB);
         assert_eq!(group(&groups, CacheType::LocalModels).items, [models]);
+
+        tree.mark_removed(ollama);
+        let refreshed = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW);
+        assert_eq!(group(&refreshed, CacheType::WebBuilds).items, [mixed]);
+        assert_eq!(group(&refreshed, CacheType::WebBuilds).total_bytes, 80 * MB);
+        assert!(
+            !refreshed
+                .iter()
+                .any(|g| g.kind == InsightKind::Cache(CacheType::LocalModels))
+        );
     }
 
     #[test]
@@ -667,7 +658,7 @@ mod tests {
         );
 
         let proj = tree.add_child(NodeId::ROOT, "MyCrate", 0, 0, 100, NodeFlags::IS_DIR);
-        tree.add_child(proj, "Cargo.toml", 512, 4096, 100, NodeFlags::NONE);
+        let manifest = tree.add_child(proj, "Cargo.toml", 512, 4096, 100, NodeFlags::NONE);
         let proj_target = tree.add_child(proj, "target", 0, 0, 100, NodeFlags::IS_DIR);
         tree.add_child(
             proj_target,
@@ -686,5 +677,8 @@ mod tests {
             .expect("expected build outputs");
         assert_eq!(cache_group.items, vec![proj_target]);
         assert!(!cache_group.items.contains(&docs_target));
+        tree.mark_removed(manifest);
+        assert!(tree.cache_folders().next().is_none());
+        assert!(analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, 200).is_empty());
     }
 }
