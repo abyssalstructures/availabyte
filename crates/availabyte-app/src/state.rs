@@ -1583,7 +1583,10 @@ impl Render for AvailabyteApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette();
         let width_limit = suggestions_width_limit(
-            f32::from(window.viewport_size().width),
+            f32::from(ui::window_chrome::content_width(
+                window.viewport_size().width,
+                window.window_decorations(),
+            )),
             self.settings.sidebar_width,
         );
         let show_staging = self.staged_summary().0 > 0 || self.is_trashing;

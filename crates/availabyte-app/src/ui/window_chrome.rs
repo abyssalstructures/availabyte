@@ -10,8 +10,22 @@ use crate::state::AvailabyteApp;
 use crate::theme::ThemePalette;
 
 const CSD_SHADOW_SIZE: Pixels = px(8.0);
+const CSD_FRAME_BORDER: Pixels = px(1.0);
 const CSD_CORNER_RADIUS: Pixels = px(10.0);
 const CSD_TITLEBAR_HEIGHT: Pixels = px(36.0);
+
+/// Only untiled edges reserve space inside the viewport for the client frame.
+pub fn content_width(mut width: Pixels, decorations: gpui::Decorations) -> Pixels {
+    if let gpui::Decorations::Client { tiling } = decorations {
+        if !tiling.left {
+            width -= CSD_SHADOW_SIZE + CSD_FRAME_BORDER;
+        }
+        if !tiling.right {
+            width -= CSD_SHADOW_SIZE + CSD_FRAME_BORDER;
+        }
+    }
+    width.max(px(0.0))
+}
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn preferred_window_decorations(mode: WindowFrameMode) -> WindowDecorations {
@@ -208,10 +222,10 @@ pub fn wrap_window_chrome(
                 .when(!(tiling.bottom || tiling.right), |d| {
                     d.rounded_br(CSD_CORNER_RADIUS)
                 })
-                .when(!tiling.top, |d| d.border_t(px(1.0)))
-                .when(!tiling.bottom, |d| d.border_b(px(1.0)))
-                .when(!tiling.left, |d| d.border_l(px(1.0)))
-                .when(!tiling.right, |d| d.border_r(px(1.0)))
+                .when(!tiling.top, |d| d.border_t(CSD_FRAME_BORDER))
+                .when(!tiling.bottom, |d| d.border_b(CSD_FRAME_BORDER))
+                .when(!tiling.left, |d| d.border_l(CSD_FRAME_BORDER))
+                .when(!tiling.right, |d| d.border_r(CSD_FRAME_BORDER))
                 .when(!tiling.is_tiled(), |d| {
                     d.shadow(vec![
                         BoxShadow::new(
@@ -454,6 +468,20 @@ fn paint_window_button_glyph(
 mod tests {
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn content_width_accounts_for_each_visible_frame_edge() {
+        let width = px(1000.0);
+        let client = |tiling| content_width(width, gpui::Decorations::Client { tiling });
+        assert_eq!(content_width(width, gpui::Decorations::Server), width);
+        assert_eq!(client(Tiling::default()), px(982.0));
+        assert_eq!(client(Tiling::tiled()), width);
+        let left_tiled = Tiling {
+            left: true,
+            ..Tiling::default()
+        };
+        assert_eq!(client(left_tiled), px(991.0));
+    }
 
     #[test]
     fn resolve_csd_buttons_handles_defaults_sides_and_close_fallback() {
