@@ -359,10 +359,12 @@ mod tests {
         let library = dir(&mut tree, NodeId::ROOT, "Library");
         let caches = dir(&mut tree, library, "Caches");
         let downloads = folder_with_file(&mut tree, caches, "CocoaPods", 25);
+        let frameworks = folder_with_file(&mut tree, caches, "org.carthage.CarthageKit", 12);
         let carthage = dir(&mut tree, NodeId::ROOT, "Carthage");
         let build = folder_with_file(&mut tree, carthage, "Build", 45);
         folder_with_file(&mut tree, carthage, "Checkouts", 70);
         let docs = dir(&mut tree, NodeId::ROOT, "Documents");
+        folder_with_file(&mut tree, docs, "org.carthage.CarthageKit", 12);
         for name in ["Pods", "CocoaPods", "DerivedData", "Build", "Carthage"] {
             folder_with_file(&mut tree, docs, name, 30);
         }
@@ -377,7 +379,10 @@ mod tests {
         assert!(!group(&groups, CacheType::CocoaPods).is_included(&settings));
         assert_eq!(group(&groups, CacheType::Xcode).items, [derived]);
         assert!(group(&groups, CacheType::Xcode).is_included(&settings));
-        assert_eq!(group(&groups, CacheType::Carthage).items, [build]);
+        assert_eq!(
+            group(&groups, CacheType::Carthage).items,
+            [build, frameworks]
+        );
     }
 
     #[test]

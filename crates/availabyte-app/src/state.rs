@@ -1778,7 +1778,7 @@ fn unstage_cache_type(tree: &DiskTree, kind: CacheType, staged: &mut HashSet<Nod
     if staged.is_empty() {
         return;
     }
-    let root_store = CacheType::containing(&tree.root_path);
+    let root_store = tree.root_cache_type();
     if root_store == Some(kind) {
         staged.clear();
         return;
@@ -1927,6 +1927,22 @@ mod insight_tests {
             unstage_cache_type(&tree, kind, &mut staged);
             assert!(staged.is_empty());
         }
+    }
+
+    #[test]
+    fn cocoa_pods_exclusion_requires_a_live_manifest_at_the_scan_root() {
+        let mut tree = DiskTree::new_with_root("project/Pods".into());
+        let manifest = tree.add_child(NodeId::ROOT, "Manifest.lock", 1, 1, 1, NodeFlags::NONE);
+        let file = tree.add_child(NodeId::ROOT, "dependency", 1, 1, 1, NodeFlags::NONE);
+        tree.finalize();
+        let mut staged = HashSet::from([file]);
+        unstage_cache_type(&tree, CacheType::CocoaPods, &mut staged);
+        assert!(staged.is_empty());
+
+        tree.mark_removed(manifest);
+        staged.insert(file);
+        unstage_cache_type(&tree, CacheType::CocoaPods, &mut staged);
+        assert!(staged.contains(&file));
     }
 
     #[test]

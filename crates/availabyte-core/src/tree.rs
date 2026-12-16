@@ -235,6 +235,15 @@ impl DiskTree {
         }
     }
 
+    /// A custom scan can start at a marker-confirmed store such as Pods, or
+    /// inside a larger store that manages its contents.
+    pub fn root_cache_type(&self) -> Option<CacheType> {
+        let marker = self.cache_type(NodeId::ROOT);
+        CacheType::containing(&self.root_path)
+            .filter(|outer| marker.is_none_or(|inner| outer.owns(inner)))
+            .or(marker)
+    }
+
     /// Both suggestions and exclusions operate on independently managed stores.
     /// For example, Yarn's internal node_modules follows the Yarn cache setting.
     pub fn cache_folders(&self) -> impl Iterator<Item = (NodeId, CacheType)> + '_ {

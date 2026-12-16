@@ -488,6 +488,7 @@ fn cache_preferences(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> im
                         .child(
                             div()
                                 .size(px(15.0))
+                                .flex_none()
                                 .rounded(px(4.0))
                                 .border_1()
                                 .border_color(if enabled { p.accent } else { p.text_muted })

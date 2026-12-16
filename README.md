@@ -99,7 +99,7 @@ Choose **Exclude type** to leave that type out of Overview, the review total, an
 
 Smart Insights keeps package stores together. For example, `node_modules` inside Yarn's download cache follows the **Package downloads** setting, and bytecode inside a virtual environment follows **Python environments**. Model stores always stay separate. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
 
-On macOS, Smart Insights also separates Xcode DerivedData, CocoaPods dependencies, and Carthage builds and downloads. It checks for a Pods manifest and leaves Carthage source checkouts alone.
+On macOS, Smart Insights also groups `Xcode/DerivedData`, CocoaPods dependencies, and Carthage caches. It recognizes `Pods` folders with a `Manifest.lock`, `Carthage/Build`, and downloads under `Library/Caches/CocoaPods` and `Library/Caches/org.carthage.CarthageKit`. It leaves Carthage source checkouts alone.
 
 ## Search query syntax
 

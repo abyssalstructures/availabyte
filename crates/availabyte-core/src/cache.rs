@@ -53,7 +53,7 @@ impl CacheType {
             Self::Shaders => "Shader caches",
             Self::Xcode => "Xcode DerivedData",
             Self::CocoaPods => "CocoaPods dependencies",
-            Self::Carthage => "Carthage builds and downloads",
+            Self::Carthage => "Carthage caches",
             Self::LocalModels => "Local LLM caches",
         }
     }
