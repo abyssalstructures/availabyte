@@ -60,3 +60,20 @@ pub fn pill_badge(label: impl Into<SharedString>, bg: gpui::Rgba, fg: gpui::Rgba
         .font_weight(FontWeight::MEDIUM)
         .child(label.into())
 }
+
+struct PathTooltip {
+    path: String,
+    palette: ThemePalette,
+}
+
+impl gpui::Render for PathTooltip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        card_container(self.palette)
+            .max_w(px(540.0))
+            .px_3()
+            .py_2()
+            .text_xs()
+            .text_color(self.palette.text_primary)
+            .child(self.path.clone())
+    }
+}
