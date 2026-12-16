@@ -3,14 +3,18 @@ use std::path::Path;
 use availabyte_core::{
     DiskTree, NodeId, VizMode, explain_item, format_bytes, format_count, format_relative_time,
 };
-use gpui::{Context, FontWeight, MouseButton, Render, Window, div, prelude::*, px, relative, uniform_list};
+use gpui::{Context, FontWeight, MouseButton, div, prelude::*, px, relative, uniform_list};
 
 use crate::state::{AvailabyteApp, NavTab, ResizeTarget, unix_now_secs};
 use crate::theme::ThemePalette;
 use crate::ui::scrollbar::render_vertical_scrollbar;
-use crate::ui::{card_container, pill_badge, sunburst, treemap};
+use crate::ui::{PathTooltip, card_container, insights, pill_badge, sunburst, treemap};
 
-pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> impl IntoElement {
+pub fn render_overview(
+    app: &AvailabyteApp,
+    suggestions_width: f32,
+    cx: &mut Context<AvailabyteApp>,
+) -> impl IntoElement {
     let p = app.palette();
 
     if app.is_viewing_active_scan() {
@@ -25,11 +29,12 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let density = app.settings.row_density;
     let now = unix_now_secs();
     let root_total = tree.size_of(app.current_root, metric);
+    let chart_path = tree.full_path(app.current_root);
     let rows = app.filtered_nodes.clone();
     let staged_snapshot = app.staged_nodes.clone();
     let selected = app.selected_node;
     let is_searching = !app.search_query.trim().is_empty();
-    let search_root = is_searching.then(|| tree.full_path(app.current_root));
+    let search_root = is_searching.then(|| chart_path.clone());
     let more_matches = !app.is_searching_tree && rows.len() < app.search_matches;
     let table_title = if !is_searching {
         format!("Top Folders & Files ({})", format_count(rows.len() as u64))
@@ -49,6 +54,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let cloud_disclaimer = app.active_volume_disclaimer();
 
     let table_scroll_handle = app.table_scroll.0.borrow().base_handle.clone();
+    let compact_suggestions = suggestions_width < 360.0;
     let dragging_suggestions = matches!(
         app.active_resize.map(|r| r.target),
         Some(ResizeTarget::SuggestionsWidth)
@@ -112,17 +118,38 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                             div()
                                 .flex_none()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
+                                .when_some(app.parent_folder(), |row, parent| {
+                                    row.child(up_button(tree.full_path(parent), p, cx))
+                                })
                                 .child(
                                     div()
+                                        .id("chart-folder")
+                                        .flex_1()
+                                        .min_w(px(88.0))
+                                        .truncate()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_primary)
-                                        .child("Storage Composition"),
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| PathTooltip {
+                                                path: chart_path.display().to_string(),
+                                                palette: p,
+                                            })
+                                            .into()
+                                        })
+                                        .child(if app.current_root == NodeId::ROOT {
+                                            "Storage Composition".to_string()
+                                        } else {
+                                            tree.name(app.current_root).to_string()
+                                        }),
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .p(px(2.0))
                                         .rounded(px(8.0))
                                         .bg(p.card_alt)
@@ -201,7 +228,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 // Right card: Smart Cleanup Suggestions (scrollable with visible scrollbar)
                 .child(
                     card_container(p)
-                        .w(px(app.settings.suggestions_width))
+                        .w(px(suggestions_width))
                         .flex_none()
                         .h_full()
                         .overflow_hidden()
@@ -213,6 +240,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                             div()
                                 .flex_none()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -220,26 +248,31 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_primary)
-                                        .child("Smart Cleanup Suggestions"),
+                                        .child(if compact_suggestions {
+                                            "Suggestions"
+                                        } else {
+                                            "Smart Cleanup Suggestions"
+                                        }),
                                 )
                                 .child(
                                     div()
                                         .id("link-all-insights")
+                                        .role(gpui::Role::Button)
+                                        .aria_label("View all Smart Insights")
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.accent)
                                         .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.active_tab = NavTab::Insights;
-                                                cx.notify();
-                                            }),
-                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_tab = NavTab::Insights;
+                                            this.search_focused = false;
+                                            this.insights_scroll.scroll_to_top_of_item(0);
+                                            cx.notify();
+                                        }))
                                         .child("View all →"),
                                 ),
                         )
-                        .child(if app.insights.is_empty() {
+                        .child(if app.included_insights().next().is_none() {
                             div()
                                 .flex_1()
                                 .flex()
@@ -247,9 +280,11 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 .justify_center()
                                 .text_xs()
                                 .text_color(p.text_muted)
-                                .child(
-                                    "No obvious dev caches, stale installers, or cold bloat found.",
-                                )
+                                .child(if app.insights.is_empty() {
+                                    "No cleanup suggestions for this scan."
+                                } else {
+                                    "All detected cache types are excluded. Select View all to review them."
+                                })
                                 .into_any_element()
                         } else {
                             div()
@@ -273,84 +308,9 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                                 .flex()
                                                 .flex_col()
                                                 .gap_2()
-                                                .children(app.insights.iter().enumerate().map(|(idx, g)| {
-                                            div()
-                                                .id(("suggest-row", idx))
-                                                .flex_none()
-                                                .px_3()
-                                                .py(px(8.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.card_alt)
-                                                .border_1()
-                                                .border_color(p.border_subtle)
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(2.0))
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(p.text_primary)
-                                                                .truncate()
-                                                                .child(g.title.clone()),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(p.text_muted)
-                                                                .truncate()
-                                                                .child(g.subtitle.clone()),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_none()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .child(pill_badge(
-                                                            format_bytes(g.total_bytes),
-                                                            p.accent_soft,
-                                                            p.accent,
-                                                        ))
-                                                        .child(
-                                                            div()
-                                                                .id(("review-insight", idx))
-                                                                .px(px(10.0))
-                                                                .py(px(4.0))
-                                                                .rounded(px(6.0))
-                                                                .bg(p.card)
-                                                                .border_1()
-                                                                .border_color(p.border)
-                                                                .text_xs()
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(p.text_primary)
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(p.hover))
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    cx.listener(
-                                                                        move |this, _, _, cx| {
-                                                                            this.expanded_insight =
-                                                                                Some(idx);
-                                                                            this.active_tab =
-                                                                                NavTab::Insights;
-                                                                            cx.notify();
-                                                                        },
-                                                                    ),
-                                                                )
-                                                                .child("Review"),
-                                                        ),
-                                                )
-                                        })),
+                                                .children(app.included_insights().map(|(idx, group)| {
+                                                    insights::suggestion_row(idx, group, p, cx)
+                                                })),
                                         ),
                                 )
                                 .child(render_vertical_scrollbar(
@@ -849,23 +809,6 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
         .into_any_element()
 }
 
-struct PathTooltip {
-    path: String,
-    palette: ThemePalette,
-}
-
-impl Render for PathTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        card_container(self.palette)
-            .max_w(px(540.0))
-            .px_3()
-            .py_2()
-            .text_xs()
-            .text_color(self.palette.text_primary)
-            .child(self.path.clone())
-    }
-}
-
 fn entry_label(
     tree: &DiskTree,
     id: NodeId,
@@ -1167,6 +1110,40 @@ fn render_drive_picker(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                         ),
                 ),
         )
+}
+
+fn up_button(
+    parent: std::path::PathBuf,
+    p: ThemePalette,
+    cx: &mut Context<AvailabyteApp>,
+) -> impl IntoElement {
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌫ Delete"
+    } else {
+        "Backspace"
+    };
+    div()
+        .id("chart-up")
+        .role(gpui::Role::Button)
+        .aria_label(format!("Up one level to {}", parent.display()))
+        .flex_none()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(p.primary_btn_border)
+        .bg(p.primary_btn_bg)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.primary_btn_hover_bg).border_color(p.accent))
+        .tooltip(move |_, cx| {
+            cx.new(|_| PathTooltip {
+                path: format!("Up to {}  ·  {shortcut}", parent.display()),
+                palette: p,
+            })
+            .into()
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.drill_up(cx)))
+        .child(super::up_label("Up one level", p))
 }
 
 fn viz_toggle_pill(

@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod category;
 pub mod config;
 pub mod dupes;
@@ -8,6 +9,7 @@ pub mod query;
 pub mod snapshot;
 pub mod tree;
 
+pub use cache::CacheType;
 pub use category::{FileCategory, classify_file};
 pub use config::{
     AppSettings, DEFAULT_OVERVIEW_TOP_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DEFAULT_SUGGESTIONS_WIDTH,

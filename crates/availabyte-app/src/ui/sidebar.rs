@@ -34,7 +34,7 @@ fn app_brand_icon(is_light: bool) -> Arc<Image> {
 pub fn render_sidebar(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> impl IntoElement {
     let p = app.palette();
 
-    let insights_count = app.insights.len();
+    let insights_count = app.included_insights().count();
     let dupes_count = app.dupe_groups.len();
     let snaps_count = app.snapshots.len();
 
