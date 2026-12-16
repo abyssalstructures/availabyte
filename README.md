@@ -30,6 +30,7 @@ Every number separates true physical storage (**Size on Disk**) from apparent si
 - **Sub-second NTFS `$MFT` scanning.** When run elevated on Windows NTFS volumes, Availabyte reads the raw Master File Table sequentially, falling back automatically to parallel Win32 (`FindFirstFileExW`) or parallel Unix directory traversal.
 - **True disk-space accuracy.** Distinguishes **Size on Disk (Allocated)** from **Logical Size**, identifies cloud-only placeholders (such as OneDrive Files On-Demand and macOS `SF_DATALESS` at `0 B` on disk), deduplicates hardlinks, detects compressed and sparse files, and estimates hidden/VSS space.
 - **Hardware-accelerated GPUI interface.** Dark and Light themes, interactive Sunburst and flat Squarified Treemap views, virtualized file table, resizable panes, and instant search filtering (`Ctrl+K` / `⌘K`).
+- **Folder navigation.** Open a folder in either chart, then select **↑ Up one level** above the chart or press **Backspace** to return to its parent. In Sunburst you can also click the center. Navigation stops at the folder or drive you scanned.
 - **Large folder breakdowns.** Both charts group entries that are too small or too numerous to draw individually. Hover over **Other** to see the combined size and item count. The table still lists the individual entries.
 - **Actionable cleanup.** **Smart Insights** surfaces rebuildable dev/shader caches, large cold files, and old installers; a parallel **BLAKE3 Duplicate Finder** locates exact duplicates without false positives; **Snapshots & Diff** compares folder growth over time.
 - **Safe by default.** Scanning is strictly read-only. Cleanup uses an explicit staging tray with confirmation before sending items to the OS Recycle Bin or Trash rather than deleting permanently.
@@ -110,7 +111,7 @@ Combine filters with spaces. All conditions must hold, except that multiple exte
 | `Ctrl+K` / `⌘K` | Focus search bar |
 | `Ctrl+,` / `⌘,` | Open Settings |
 | `1` / `2` | Switch between Sunburst and Treemap views |
-| `Backspace` | Navigate up to parent folder (when search is unfocused) |
+| `Backspace` | Go up one folder in Overview when search is unfocused and no confirmation is open. On a Mac, use `⌫` (Delete). |
 | `Esc` | Close confirmation modal or clear search |
 | `Ctrl+Q` / `⌘Q` | Quit application (experimental Linux / macOS branches) |
 
