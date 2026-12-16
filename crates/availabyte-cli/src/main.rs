@@ -5,7 +5,8 @@ use std::sync::atomic::AtomicBool;
 use availabyte_core::{
     DiskTree, DuplicateProgress, NodeId, QueryFilter, SearchParams, SizeMetric, analyze_insights,
     create_snapshot, diff_snapshots, find_duplicates, format_bytes, format_count,
-    format_relative_time, format_signed_bytes, list_snapshots, save_snapshot, search_tree_with_count,
+    format_relative_time, format_signed_bytes, list_snapshots, load_settings, save_snapshot,
+    search_tree_with_count,
 };
 use availabyte_platform::{
     ScanProgress, ScanRequest, is_elevated, list_volumes, normalize_scan_path, scan_path,
@@ -293,7 +294,9 @@ fn cmd_scan(
         );
     }
 
-    let insights = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, now);
+    let settings = load_settings();
+    let mut insights = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, now);
+    insights.retain(|group| group.is_included(&settings));
     if !insights.is_empty() {
         println!();
         println!("Smart Insights:");

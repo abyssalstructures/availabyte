@@ -31,7 +31,7 @@ Every number separates true physical storage (**Size on Disk**) from apparent si
 - **True disk-space accuracy.** Distinguishes **Size on Disk (Allocated)** from **Logical Size**, identifies cloud-only placeholders (such as OneDrive Files On-Demand and macOS `SF_DATALESS` at `0 B` on disk), deduplicates hardlinks, detects compressed and sparse files, and estimates hidden/VSS space.
 - **Hardware-accelerated GPUI interface.** Dark and Light themes, interactive Sunburst and flat Squarified Treemap views, virtualized file table, resizable panes, and instant search filtering (`Ctrl+K` / `⌘K`).
 - **Large folder breakdowns.** Both charts group entries that are too small or too numerous to draw individually. Hover over **Other** to see the combined size and item count. The table still lists the individual entries.
-- **Actionable cleanup.** **Smart Insights** surfaces rebuildable dev/shader caches, large cold files, and old installers; a parallel **BLAKE3 Duplicate Finder** locates exact duplicates without false positives; **Snapshots & Diff** compares folder growth over time.
+- **Actionable cleanup.** **Smart Insights** groups [cache suggestions by type](#review-cache-suggestions) and flags large cold files and old installers. A parallel **BLAKE3 Duplicate Finder** locates exact duplicates. **Snapshots & Diff** compares folder growth over time.
 - **Safe by default.** Scanning is strictly read-only. Cleanup uses an explicit staging tray with confirmation before sending items to the OS Recycle Bin or Trash rather than deleting permanently.
 - **Companion CLI.** Run `availabyte` from a terminal for drive inventory, `--json` scan reports, duplicate discovery, and saved snapshots.
 - **Open source.** Pure Rust and licensed under the [Apache License 2.0](./LICENSE).
@@ -88,6 +88,14 @@ Filtered scans print full paths so you can tell files with the same name apart. 
 
 Duplicate groups list the newest copy first. Ties go to the first path in lexical order. Estimated savings add up the space on disk used by the remaining copies, which can differ from their logical sizes. **Stage Extras (Keep Newest)** unstages the newest file if needed. If a parent folder is staged, choose **Unstage folder** in the warning before staging the extras. Moving files to the OS trash may not free space until you empty it.
 
+## Review cache suggestions
+
+Select **Review** beside a suggestion to see its paths, sizes, and what removing the folders could affect. Smart Insights groups folders of at least 5 MiB by type and names the sources found in your scan. Each group initially shows up to 40 paths. **Show more** reveals the next batch. The group staging button applies only to the paths shown.
+
+Choose **Exclude type** to leave that type out of Overview, the review total, and the CLI's Smart Insights list across all drives. This also unstages matching suggestions, their contents, and any staged parent that would remove them. Excluded groups stay available in **Smart Insights** for inspection. **Include type** restores suggestions without staging anything. To manage all types, go to **Settings → Cleanup & Safety → Cache suggestions**. Exclusions leave search results and manual file selection available.
+
+**Local LLM caches are excluded by default.** Availabyte recognizes model stores by their folder layout, including `.ollama/models`, `.lmstudio/models`, `lm-studio/models`, `.cache/llama.cpp`, and Hugging Face `hub/models--…` repositories. Custom storage paths may go unrecognized. Check the paths before staging, especially if you keep your own models. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
+
 ## Search query syntax
 
 Type in the search bar (`Ctrl+K` or `⌘K`) or pass `--query` to `availabyte scan`. Search covers the current folder and its descendants. The desktop initially shows the largest 500 matches and reports the full count. Use **Show more** to expand the list. Each row shows the containing folder, and hovering over the name shows the full path.
@@ -100,7 +108,7 @@ Combine filters with spaces. All conditions must hold, except that multiple exte
 | Extension | `ext:mp4`, `ext:zip` | Match file extension (leading `.` optional) |
 | Containing folder | `in:downloads`, `-in:cache` | Include or exclude entries by a substring of any parent folder name up to the scan root. |
 | Age | `age:>6m`, `age:<=7d`, `age:>=1y` | Match time since last modification (`s`, `h`, `d`, `w`, `m`, `y`) |
-| Type / Flag | `is:dir`, `is:file`, `is:cache`, `is:cloud` | Filter directories, files, rebuildable caches, or cloud placeholders |
+| Type / Flag | `is:dir`, `is:file`, `is:cache`, `is:cloud` | Filter directories, files, recognized cache folders, or cloud placeholders |
 | Name terms | `node_modules`, `backup` | Case-insensitive substring match against entry names |
 
 ## Keyboard shortcuts

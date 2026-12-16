@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::cache::CacheType;
 use crate::category::{FileCategory, classify_file};
 use crate::config::SizeMetric;
 
@@ -166,7 +167,7 @@ impl DiskTree {
     ) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         let is_dir = flags.contains(NodeFlags::IS_DIR);
-        if is_dir && is_known_cache_dir_name(name) {
+        if is_dir && CacheType::for_directory(self.name(parent), name).is_some() {
             flags.insert(NodeFlags::IS_CACHE);
         }
 
@@ -448,21 +449,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &[u8] {
 }
 
 pub fn is_known_cache_dir_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "node_modules"
-            | ".venv"
-            | "__pycache__"
-            | ".gradle"
-            | ".nuget"
-            | "shadercache"
-            | "dx_cache"
-            | "dxcache"
-            | "glcache"
-            | ".parcel-cache"
-            | ".next"
-            | ".turbo"
-    )
+    CacheType::for_directory("", name).is_some()
 }
 
 #[cfg(test)]

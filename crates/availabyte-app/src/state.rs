@@ -7,12 +7,13 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use availabyte_core::{
-    AppSettings, DEFAULT_OVERVIEW_TOP_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DEFAULT_SUGGESTIONS_WIDTH,
-    DiskTree, DuplicateGroup, DuplicateProgress, InsightGroup, NodeId, QueryFilter, ScanEnginePref,
-    SearchParams, SizeMetric, Snapshot, SnapshotDiff, SunburstArc, ThemeMode, TreemapRect, VizMode,
+    AppSettings, CacheType, DEFAULT_OVERVIEW_TOP_HEIGHT, DEFAULT_SIDEBAR_WIDTH,
+    DEFAULT_SUGGESTIONS_WIDTH, DiskTree, DuplicateGroup, DuplicateProgress, FIRST_SEARCH_LIMIT,
+    InsightGroup, InsightKind, NodeId, QueryFilter, ScanEnginePref, SearchParams, SearchResults,
+    SizeMetric, Snapshot, SnapshotDiff, SunburstArc, ThemeMode, TreemapRect, VizMode,
     analyze_insights, compute_sunburst, create_snapshot, diff_snapshots, find_duplicates,
     format_bytes, list_snapshots, load_settings, save_settings, save_snapshot,
-    FIRST_SEARCH_LIMIT, SearchResults, search_tree_streaming_with_count,
+    search_tree_streaming_with_count,
 };
 use availabyte_platform::{
     ScanProgress, ScanRequest, VolumeInfo, is_elevated, list_volumes, move_to_trash,
@@ -29,6 +30,7 @@ use crate::ui;
 use crate::ui::scrollbar::{ActiveScrollbarDrag, apply_scrollbar_pointer};
 
 const MAX_CACHED_SCANS: usize = 4;
+pub const INSIGHT_PAGE_SIZE: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -118,7 +120,8 @@ pub struct AvailabyteApp {
 
     pub insights: Vec<InsightGroup>,
     pub insights_generation: u64,
-    pub expanded_insight: Option<usize>,
+    pub expanded_insight: Option<InsightKind>,
+    pub insight_limit: usize,
 
     pub dupe_groups: Vec<DuplicateGroup>,
     pub is_finding_dupes: bool,
@@ -236,7 +239,8 @@ impl AvailabyteApp {
             status_toast: None,
             insights: Vec::new(),
             insights_generation: 0,
-            expanded_insight: Some(0),
+            expanded_insight: None,
+            insight_limit: INSIGHT_PAGE_SIZE,
             dupe_groups: Vec::new(),
             is_finding_dupes: false,
             dupe_progress: Arc::new(DuplicateProgress::default()),
@@ -297,6 +301,10 @@ impl AvailabyteApp {
         self.selected_node = None;
         self.staged_nodes.clear();
         self.confirm_trash_open = false;
+        self.expanded_insight = None;
+        self.insight_limit = INSIGHT_PAGE_SIZE;
+        self.insights_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.suggestions_scroll.set_offset(point(px(0.0), px(0.0)));
         self.search_query.clear();
         self.filtered_nodes = Arc::new(Vec::new());
         self.search_matches = 0;
@@ -898,14 +906,67 @@ impl AvailabyteApp {
         cx.notify();
     }
 
-    pub fn stage_many(&mut self, ids: &[NodeId], cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else {
+    pub fn included_insights(&self) -> impl Iterator<Item = (usize, &InsightGroup)> {
+        self.insights
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| group.is_included(&self.settings))
+    }
+
+    pub fn review_insight(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(group) = self.insights.get(index) else {
             return;
         };
-        for &id in ids {
-            if id != NodeId::ROOT && tree.is_live(id) {
-                self.staged_nodes.insert(id);
+        self.active_tab = NavTab::Insights;
+        self.search_focused = false;
+        self.expanded_insight = Some(group.kind);
+        self.insight_limit = INSIGHT_PAGE_SIZE;
+        self.insights_scroll.scroll_to_top_of_item(index);
+        cx.notify();
+    }
+
+    pub fn toggle_cache_type(&mut self, kind: CacheType, cx: &mut Context<Self>) {
+        if self.is_trashing {
+            return;
+        }
+        if !self.settings.excluded_cache_types.remove(&kind) {
+            self.settings.excluded_cache_types.insert(kind);
+            if let Some(tree) = &self.tree
+                && let Some(group) = self
+                    .insights
+                    .iter()
+                    .find(|g| g.kind == InsightKind::Cache(kind))
+            {
+                let before = self.staged_nodes.len();
+                unstage_cache_type(tree, &group.items, &mut self.staged_nodes);
+                let removed = before - self.staged_nodes.len();
+                if removed > 0 {
+                    self.confirm_trash_open = false;
+                    let unit = if removed == 1 { "item" } else { "items" };
+                    self.status_toast = Some(format!("Unstaged {removed} {unit}"));
+                }
             }
+        }
+        if save_settings(&self.settings).is_err() {
+            self.status_toast = Some("Could not save cache preferences".into());
+        }
+        cx.notify();
+    }
+
+    pub fn stage_insight(&mut self, kind: InsightKind, cx: &mut Context<Self>) {
+        if self.is_trashing || self.expanded_insight != Some(kind) {
+            return;
+        }
+        if let Some(tree) = &self.tree
+            && let Some(group) = self.insights.iter().find(|g| g.kind == kind)
+        {
+            stage_suggestions(
+                tree,
+                group,
+                &self.settings,
+                self.insight_limit,
+                &mut self.staged_nodes,
+            );
         }
         cx.notify();
     }
@@ -1658,6 +1719,42 @@ pub(crate) fn staged_ancestor(
     None
 }
 
+fn stage_suggestions(
+    tree: &DiskTree,
+    group: &InsightGroup,
+    settings: &AppSettings,
+    limit: usize,
+    staged: &mut HashSet<NodeId>,
+) {
+    if group.is_included(settings) {
+        staged.extend(
+            group
+                .items
+                .iter()
+                .copied()
+                .take(limit)
+                .filter(|&id| id != NodeId::ROOT && tree.is_live(id)),
+        );
+    }
+}
+
+/// An already staged parent would move the excluded folder too. Remove all
+/// overlapping selections, leaving other folders and files alone.
+fn unstage_cache_type(tree: &DiskTree, items: &[NodeId], staged: &mut HashSet<NodeId>) {
+    if staged.is_empty() {
+        return;
+    }
+    let folders = items.iter().copied().collect();
+    staged.retain(|&id| staged_ancestor(tree, id, &folders).is_none());
+    for &folder in items {
+        let mut id = folder;
+        while !id.is_none() {
+            staged.remove(&id);
+            id = tree.node(id).parent;
+        }
+    }
+}
+
 fn stage_extras(tree: &DiskTree, nodes: &[NodeId], staged: &mut HashSet<NodeId>) -> bool {
     let Some((&keeper, extras)) = nodes.split_first() else {
         return false;
@@ -1712,5 +1809,50 @@ mod duplicate_tests {
         assert_eq!(staged_ancestor(&tree, keep, &staged), Some(outer));
         assert!(!stage_extras(&tree, &[keep, extra], &mut staged));
         assert_eq!(staged, HashSet::from([outer, keep]));
+    }
+}
+
+#[cfg(test)]
+mod insight_tests {
+    use super::*;
+    use availabyte_core::NodeFlags;
+
+    #[test]
+    fn bulk_stage_is_limited_to_live_reviewed_items_of_included_types() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        for i in 0..=INSIGHT_PAGE_SIZE {
+            let project = tree.add_child(NodeId::ROOT, &i.to_string(), 0, 0, 1, NodeFlags::IS_DIR);
+            let folder = tree.add_child(project, "node_modules", 0, 0, 1, NodeFlags::IS_DIR);
+            tree.add_child(folder, "code.js", 6 << 20, 6 << 20, 1, NodeFlags::NONE);
+        }
+        tree.finalize();
+        let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, 1);
+        let group = &groups[0];
+        let mut settings = AppSettings::default();
+        let mut staged = HashSet::new();
+        stage_suggestions(&tree, group, &settings, INSIGHT_PAGE_SIZE, &mut staged);
+        assert_eq!(staged.len(), INSIGHT_PAGE_SIZE);
+        assert!(!staged.contains(group.items.last().unwrap()));
+        staged.clear();
+        settings.excluded_cache_types.insert(CacheType::NodeModules);
+        stage_suggestions(&tree, group, &settings, usize::MAX, &mut staged);
+        assert!(staged.is_empty());
+        settings.excluded_cache_types.clear();
+        tree.mark_removed(group.items[0]);
+        stage_suggestions(&tree, group, &settings, usize::MAX, &mut staged);
+        assert_eq!(staged, group.items[1..].iter().copied().collect());
+    }
+
+    #[test]
+    fn excluding_a_type_clears_overlapping_selections_only() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let home = tree.add_child(NodeId::ROOT, "home", 0, 0, 1, NodeFlags::IS_DIR);
+        let ollama = tree.add_child(home, ".ollama", 0, 0, 1, NodeFlags::IS_DIR);
+        let models = tree.add_child(ollama, "models", 0, 0, 1, NodeFlags::IS_DIR);
+        let weights = tree.add_child(models, "weights", 1, 1, 1, NodeFlags::NONE);
+        let other = tree.add_child(home, "notes.txt", 1, 1, 1, NodeFlags::NONE);
+        let mut staged = HashSet::from([home, ollama, models, weights, other]);
+        unstage_cache_type(&tree, &[models], &mut staged);
+        assert_eq!(staged, HashSet::from([other]));
     }
 }
