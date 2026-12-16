@@ -214,6 +214,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                             div()
                                 .flex_none()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .child(
@@ -282,7 +283,7 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                                 .flex_col()
                                                 .gap_2()
                                                 .children(app.included_insights().map(|(idx, group)| {
-                                                    insights::suggestion_row(idx, group, compact_suggestions, p, cx)
+                                                    insights::suggestion_row(idx, group, p, cx)
                                                 })),
                                         ),
                                 )

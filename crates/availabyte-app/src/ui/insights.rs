@@ -9,7 +9,6 @@ use crate::ui::{PathTooltip, card_container, pill_badge};
 pub(super) fn suggestion_row(
     index: usize,
     group: &InsightGroup,
-    compact: bool,
     p: ThemePalette,
     cx: &mut Context<AvailabyteApp>,
 ) -> Div {
@@ -22,14 +21,14 @@ pub(super) fn suggestion_row(
         .border_1()
         .border_color(p.border_subtle)
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_2()
-        .when(compact, |row| row.flex_col().items_stretch())
         .child(
             div()
-                .when(!compact, |text| text.flex_1())
-                .min_w_0()
+                .flex_1()
+                .min_w(px(144.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
