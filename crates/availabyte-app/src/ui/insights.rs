@@ -304,7 +304,7 @@ fn insight_card(
                                     .text_color(p.text_secondary)
                                     .child(match kind {
                                         InsightKind::Cache(cache) => cache.guidance(),
-                                        _ => "Check these files before moving them to the Recycle Bin.",
+                                        _ => "Review these files before staging them for removal.",
                                     }),
                             )
                             .when(can_stage && shown > 1 && unstaged > 0, |d| {
