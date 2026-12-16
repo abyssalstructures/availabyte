@@ -1200,6 +1200,11 @@ fn up_button(
     p: ThemePalette,
     cx: &mut Context<AvailabyteApp>,
 ) -> impl IntoElement {
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌫ Delete"
+    } else {
+        "Backspace"
+    };
     div()
         .id("chart-up")
         .role(gpui::Role::Button)
@@ -1215,7 +1220,7 @@ fn up_button(
         .hover(|s| s.bg(p.primary_btn_hover_bg).border_color(p.accent))
         .tooltip(move |_, cx| {
             cx.new(|_| PathTooltip {
-                path: format!("Up to {}  ·  Backspace", parent.display()),
+                path: format!("Up to {}  ·  {shortcut}", parent.display()),
                 palette: p,
             })
             .into()
