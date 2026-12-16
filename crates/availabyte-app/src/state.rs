@@ -855,32 +855,28 @@ impl AvailabyteApp {
             return;
         }
         self.current_root = id;
-        self.hovered_node = None;
         self.selected_node = Some(id);
+        self.search_focused = false;
         self.search_query.clear();
-        self.reset_table_scroll();
         self.recompute_filtered(cx);
         self.recompute_layouts();
         cx.notify();
     }
 
+    pub fn parent_folder(&self) -> Option<NodeId> {
+        parent_folder(self.tree.as_deref()?, self.current_root)
+    }
+
     pub fn drill_up(&mut self, cx: &mut Context<Self>) {
-        let Some(tree) = &self.tree else {
+        let Some(parent) = self.parent_folder() else {
             return;
         };
-        if self.current_root == NodeId::ROOT {
-            return;
-        }
-        let parent = tree.node(self.current_root).parent;
-        if !parent.is_none() && tree.is_live(parent) {
-            self.current_root = parent;
-            self.hovered_node = None;
-            self.selected_node = Some(parent);
-            self.reset_table_scroll();
-            self.recompute_filtered(cx);
-            self.recompute_layouts();
-            cx.notify();
-        }
+        self.current_root = parent;
+        self.selected_node = Some(parent);
+        self.search_focused = false;
+        self.recompute_filtered(cx);
+        self.recompute_layouts();
+        cx.notify();
     }
 
     pub fn toggle_stage(&mut self, id: NodeId, cx: &mut Context<Self>) {
@@ -1462,7 +1458,7 @@ impl AvailabyteApp {
             return;
         }
 
-        if ks.key == "backspace" {
+        if ks.key == "backspace" && self.active_tab == NavTab::Overview && !self.confirm_trash_open {
             self.drill_up(cx);
         } else if ks.key == "1" {
             self.viz_mode = VizMode::Sunburst;
@@ -1640,6 +1636,14 @@ pub fn unix_now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn parent_folder(tree: &DiskTree, current: NodeId) -> Option<NodeId> {
+    if current == NodeId::ROOT || !tree.is_live(current) {
+        return None;
+    }
+    let parent = tree.node(current).parent;
+    (!parent.is_none()).then_some(parent)
+}
+
 pub(crate) fn staged_ancestor(
     tree: &DiskTree,
     id: NodeId,
@@ -1679,9 +1683,22 @@ fn stage_extras(tree: &DiskTree, nodes: &[NodeId], staged: &mut HashSet<NodeId>)
 }
 
 #[cfg(test)]
-mod duplicate_tests {
+mod tests {
     use super::*;
     use availabyte_core::NodeFlags;
+
+    #[test]
+    fn up_follows_live_parents_and_stops_at_the_scan_root() {
+        let mut tree = DiskTree::new_with_root("scan".into());
+        let outer = tree.add_child(NodeId::ROOT, "outer", 0, 0, 0, NodeFlags::IS_DIR);
+        let inner = tree.add_child(outer, "inner", 0, 0, 0, NodeFlags::IS_DIR);
+        assert_eq!(parent_folder(&tree, inner), Some(outer));
+        assert_eq!(parent_folder(&tree, outer), Some(NodeId::ROOT));
+        assert_eq!(parent_folder(&tree, NodeId::ROOT), None);
+        tree.mark_removed(outer);
+        assert_eq!(parent_folder(&tree, inner), None);
+        assert_eq!(parent_folder(&tree, NodeId::NONE), None);
+    }
 
     #[test]
     fn stage_extras_unstages_keeper_without_changing_other_selections() {

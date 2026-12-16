@@ -114,15 +114,27 @@ pub fn render_overview(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap_2()
+                                .when_some(app.parent_folder(), |row, parent| {
+                                    row.child(up_button(tree.full_path(parent), p, cx))
+                                })
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_primary)
-                                        .child("Storage Composition"),
+                                        .child(if app.current_root == NodeId::ROOT {
+                                            "Storage Composition".to_string()
+                                        } else {
+                                            tree.name(app.current_root).to_string()
+                                        }),
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
                                         .p(px(2.0))
                                         .rounded(px(8.0))
                                         .bg(p.card_alt)
@@ -1167,6 +1179,35 @@ fn render_drive_picker(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                         ),
                 ),
         )
+}
+
+fn up_button(
+    parent: std::path::PathBuf,
+    p: ThemePalette,
+    cx: &mut Context<AvailabyteApp>,
+) -> impl IntoElement {
+    div()
+        .id("chart-up")
+        .role(gpui::Role::Button)
+        .aria_label(format!("Up one level to {}", parent.display()))
+        .flex_none()
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(p.primary_btn_border)
+        .bg(p.primary_btn_bg)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.primary_btn_hover_bg).border_color(p.accent))
+        .tooltip(move |_, cx| {
+            cx.new(|_| PathTooltip {
+                path: format!("Up to {}  ·  Backspace", parent.display()),
+                palette: p,
+            })
+            .into()
+        })
+        .on_click(cx.listener(|this, _, _, cx| this.drill_up(cx)))
+        .child(super::up_label("Up one level", p))
 }
 
 fn viz_toggle_pill(

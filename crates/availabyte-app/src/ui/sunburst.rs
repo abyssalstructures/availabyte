@@ -34,6 +34,9 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     };
     let bounds_cell = app.sunburst_bounds.clone();
     let metric = app.settings.size_metric;
+    let can_go_up = app.parent_folder().is_some();
+    let center_hovered = can_go_up && hovered == Some(app.current_root);
+    let show_up = can_go_up && hovered_other.is_none() && (hovered.is_none() || center_hovered);
 
     let display_node = hovered
         .filter(|id| tree.is_live(*id))
@@ -78,7 +81,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
     let bounds_hover = bounds_cell.clone();
     let bounds_click = bounds_cell.clone();
 
-    let center_ring_bg = p.card_alt;
+    let center_ring_bg = if center_hovered { p.accent } else { p.card_alt };
 
     div()
         .flex_1()
@@ -95,7 +98,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                 .min_w_0()
                 .h_full()
                 .relative()
-                .when(hovered_other.is_none(), |d| d.cursor_pointer())
+                .when(hovered.is_some(), |d| d.cursor_pointer())
                 .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                     if !inside && (this.hovered_node.is_some() || this.hovered_other.is_some()) {
                         this.hovered_node = None;
@@ -179,14 +182,16 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                         .text_color(p.text_primary)
                                         .child(display_size),
                                 )
-                                .child(
+                                .child(if show_up {
+                                    super::up_label("Up", p)
+                                } else {
                                     div()
                                         .max_w(px((center_w - 6.0).max(48.0)))
                                         .text_xs()
                                         .text_color(p.text_secondary)
                                         .truncate()
-                                        .child(display_name),
-                                ),
+                                        .child(display_name)
+                                }),
                         ),
                 )
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
@@ -202,6 +207,7 @@ pub fn render_sunburst(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> 
                                 count,
                                 size,
                             } => (None, Some((parent, count, size))),
+                            SunburstHit::Center if can_go_up => (Some(this.current_root), None),
                             SunburstHit::Center | SunburstHit::None => (None, None),
                         };
                     if this.hovered_node != next || this.hovered_other != other {
