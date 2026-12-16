@@ -12,6 +12,7 @@ pub(super) fn suggestion_row(
     p: ThemePalette,
     cx: &mut Context<AvailabyteApp>,
 ) -> Div {
+    let action_label = if group.items.is_empty() { "Details" } else { "Review" };
     div()
         .flex_none()
         .px_3()
@@ -61,8 +62,8 @@ pub(super) fn suggestion_row(
                     p.primary_btn_fg,
                 ))
                 .child(
-                    action(("review-insight", index), "Review", p)
-                        .aria_label(format!("Review {}", group.title))
+                    action(("review-insight", index), action_label, p)
+                        .aria_label(format!("View details for {}", group.title))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.review_insight(index, cx)),
                         ),
@@ -177,7 +178,7 @@ fn insight_card(
     let p = app.palette();
     let kind = group.kind;
     let included = group.is_included(&app.settings);
-    let expanded = app.expanded_insight == Some(kind);
+    let expanded = !group.items.is_empty() && app.expanded_insight == Some(kind);
     let shown = group.items.len().min(app.insight_limit);
     let can_stage = included && !app.is_trashing;
     let mut staged = 0;

@@ -92,9 +92,11 @@ Duplicate groups list the newest copy first. Ties go to the first path in lexica
 
 Select **Review** beside a suggestion to see its paths, sizes, and what removing the folders could affect. Smart Insights groups folders of at least 5 MiB by type and names the sources found in your scan. Each group initially shows up to 40 paths. **Show more** reveals the next batch. The group staging button applies only to the paths shown.
 
-Choose **Exclude type** to leave that type out of Overview, the review total, and the CLI's Smart Insights list across all drives. This also unstages matching suggestions, their contents, and any staged parent that would remove them. Excluded groups stay available in **Smart Insights** for inspection. **Include type** restores suggestions without staging anything. To manage all types, go to **Settings → Cleanup & Safety → Cache suggestions**. Exclusions leave search results and manual file selection available.
+Choose **Exclude type** to leave that type out of Overview, the review total, and the CLI's Smart Insights list across all drives. This also unstages matching folders, their contents, and any staged parent that would remove them, even if a folder is below the display threshold. Excluded groups stay available in **Smart Insights** for inspection. **Include type** restores suggestions without staging anything. To manage all types, go to **Settings → Cleanup & Safety → Cache suggestions**. Exclusions leave search results and manual file selection available.
 
-**Local LLM caches are excluded by default.** Availabyte recognizes model stores by their folder layout, including `.ollama/models`, `.lmstudio/models`, `lm-studio/models`, `.cache/llama.cpp`, and Hugging Face `hub/models--…` repositories. Custom storage paths may go unrecognized. Check the paths before staging, especially if you keep your own models. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
+**Local LLM caches are excluded by default.** Availabyte recognizes model stores by their folder layout, including `.ollama/models`, `.lmstudio/models`, `lm-studio/models`, and Hugging Face `hub/models--…` repositories. It also recognizes `llama.cpp` folders under `.cache`, `AppData/Local`, or `Library/Caches`. Custom storage paths may go unrecognized. Check the paths before staging, especially if you keep your own models.
+
+Smart Insights keeps package stores together. For example, `node_modules` inside Yarn's download cache belongs to **Package downloads**. Shared folders such as `.cache`, `.gradle`, and `.nuget` are never suggested as a whole.
 
 ## Search query syntax
 

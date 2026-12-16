@@ -919,7 +919,7 @@ impl AvailabyteApp {
         };
         self.active_tab = NavTab::Insights;
         self.search_focused = false;
-        self.expanded_insight = Some(group.kind);
+        self.expanded_insight = (!group.items.is_empty()).then_some(group.kind);
         self.insight_limit = INSIGHT_PAGE_SIZE;
         self.insights_scroll.scroll_to_top_of_item(index);
         cx.notify();
@@ -931,19 +931,12 @@ impl AvailabyteApp {
         }
         if !self.settings.excluded_cache_types.remove(&kind) {
             self.settings.excluded_cache_types.insert(kind);
-            if let Some(tree) = &self.tree
-                && let Some(group) = self
-                    .insights
-                    .iter()
-                    .find(|g| g.kind == InsightKind::Cache(kind))
-            {
+            if let Some(tree) = &self.tree {
                 let before = self.staged_nodes.len();
-                unstage_cache_type(tree, &group.items, &mut self.staged_nodes);
-                let removed = before - self.staged_nodes.len();
-                if removed > 0 {
+                unstage_cache_type(tree, kind, &mut self.staged_nodes);
+                if self.staged_nodes.len() < before {
                     self.confirm_trash_open = false;
-                    let unit = if removed == 1 { "item" } else { "items" };
-                    self.status_toast = Some(format!("Unstaged {removed} {unit}"));
+                    self.status_toast = Some("Unstaged overlapping selections".into());
                 }
             }
         }
@@ -1740,14 +1733,16 @@ fn stage_suggestions(
 
 /// An already staged parent would move the excluded folder too. Remove all
 /// overlapping selections, leaving other folders and files alone.
-fn unstage_cache_type(tree: &DiskTree, items: &[NodeId], staged: &mut HashSet<NodeId>) {
+fn unstage_cache_type(tree: &DiskTree, kind: CacheType, staged: &mut HashSet<NodeId>) {
     if staged.is_empty() {
         return;
     }
-    let folders = items.iter().copied().collect();
+    let folders: HashSet<_> = tree.cache_folders(kind).collect();
+    if folders.is_empty() {
+        return;
+    }
     staged.retain(|&id| staged_ancestor(tree, id, &folders).is_none());
-    for &folder in items {
-        let mut id = folder;
+    for mut id in folders {
         while !id.is_none() {
             staged.remove(&id);
             id = tree.node(id).parent;
@@ -1844,6 +1839,24 @@ mod insight_tests {
     }
 
     #[test]
+    fn excluding_after_a_metric_switch_clears_a_now_hidden_suggestion() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let project = tree.add_child(NodeId::ROOT, "project", 0, 0, 1, NodeFlags::IS_DIR);
+        let cache = tree.add_child(project, "node_modules", 0, 0, 1, NodeFlags::IS_DIR);
+        let sparse = tree.add_child(cache, "data", 32 << 20, 4096, 1, NodeFlags::NONE);
+        let other = tree.add_child(project, "file", 1, 1, 1, NodeFlags::NONE);
+        tree.finalize();
+        let logical = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Logical, 1);
+        let mut staged = HashSet::from([project, sparse, other]);
+        stage_suggestions(&tree, &logical[0], &AppSettings::default(), 40, &mut staged);
+        assert!(staged.contains(&cache));
+        let allocated = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, 1);
+        assert!(allocated.is_empty());
+        unstage_cache_type(&tree, CacheType::NodeModules, &mut staged);
+        assert_eq!(staged, HashSet::from([other]));
+    }
+
+    #[test]
     fn excluding_a_type_clears_overlapping_selections_only() {
         let mut tree = DiskTree::new_with_root("root".into());
         let home = tree.add_child(NodeId::ROOT, "home", 0, 0, 1, NodeFlags::IS_DIR);
@@ -1852,7 +1865,7 @@ mod insight_tests {
         let weights = tree.add_child(models, "weights", 1, 1, 1, NodeFlags::NONE);
         let other = tree.add_child(home, "notes.txt", 1, 1, 1, NodeFlags::NONE);
         let mut staged = HashSet::from([home, ollama, models, weights, other]);
-        unstage_cache_type(&tree, &[models], &mut staged);
+        unstage_cache_type(&tree, CacheType::LocalModels, &mut staged);
         assert_eq!(staged, HashSet::from([other]));
     }
 }

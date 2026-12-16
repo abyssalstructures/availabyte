@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::cache::CacheType;
+use crate::cache::{CacheType, cache_type_from_markers};
 use crate::category::{FileCategory, classify_file};
 use crate::config::SizeMetric;
 
@@ -105,6 +106,9 @@ pub struct DiskTree {
     pub root_path: PathBuf,
     pub nodes: Vec<Node>,
     pub name_arena: Vec<u8>,
+    // Keep recognition independent of the active size metric and display
+    // threshold. Changing a preference must not require a full tree walk.
+    cache_folders: HashMap<NodeId, CacheType>,
     pub volume_total_bytes: u64,
     pub volume_used_bytes: u64,
     pub scan_duration_ms: u64,
@@ -143,6 +147,7 @@ impl DiskTree {
             root_path,
             nodes: vec![root],
             name_arena,
+            cache_folders: HashMap::new(),
             volume_total_bytes: 0,
             volume_used_bytes: 0,
             scan_duration_ms: 0,
@@ -167,8 +172,20 @@ impl DiskTree {
     ) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         let is_dir = flags.contains(NodeFlags::IS_DIR);
-        if is_dir && CacheType::for_directory(self.name(parent), name).is_some() {
-            flags.insert(NodeFlags::IS_CACHE);
+        if is_dir {
+            let grandparent = self.node(parent).parent;
+            let container = if grandparent.is_none() {
+                self.root_path
+                    .parent()
+                    .and_then(|path| path.file_name()?.to_str())
+                    .unwrap_or("")
+            } else {
+                self.name(grandparent)
+            };
+            if let Some(kind) = CacheType::for_directory(container, self.name(parent), name) {
+                flags.insert(NodeFlags::IS_CACHE);
+                self.cache_folders.insert(id, kind);
+            }
         }
 
         let name_bytes = truncate_utf8(name, u16::MAX as usize);
@@ -206,6 +223,16 @@ impl DiskTree {
     #[inline]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub(crate) fn cache_type(&self, id: NodeId) -> Option<CacheType> {
+        self.cache_folders.get(&id).copied()
+    }
+
+    pub fn cache_folders(&self, kind: CacheType) -> impl Iterator<Item = NodeId> + '_ {
+        self.cache_folders.iter().filter_map(move |(&id, &ty)| {
+            (ty == kind && id != NodeId::ROOT && self.is_live(id)).then_some(id)
+        })
     }
 
     pub fn is_live(&self, id: NodeId) -> bool {
@@ -299,6 +326,11 @@ impl DiskTree {
         for id in order.into_iter().rev() {
             if !self.nodes[id.index()].is_dir() {
                 continue;
+            }
+
+            // Project markers may appear after their sibling build directory.
+            if let Some(kind) = cache_type_from_markers(self, id) {
+                self.cache_folders.insert(id, kind);
             }
 
             children_buf.clear();
@@ -404,7 +436,9 @@ impl DiskTree {
     }
 
     pub fn approx_memory_bytes(&self) -> usize {
-        self.nodes.capacity() * std::mem::size_of::<Node>() + self.name_arena.capacity()
+        self.nodes.capacity() * std::mem::size_of::<Node>()
+            + self.name_arena.capacity()
+            + self.cache_folders.capacity() * std::mem::size_of::<(NodeId, CacheType)>()
     }
 
     pub fn category_breakdown(&self, root: NodeId, metric: SizeMetric) -> [(FileCategory, u64); 8] {
@@ -449,7 +483,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &[u8] {
 }
 
 pub fn is_known_cache_dir_name(name: &str) -> bool {
-    CacheType::for_directory("", name).is_some()
+    CacheType::for_directory("", "", name).is_some()
 }
 
 #[cfg(test)]

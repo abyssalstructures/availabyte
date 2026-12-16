@@ -420,8 +420,13 @@ fn cache_preferences(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -> im
                     div()
                         .id(("cache-pref", index))
                         .role(gpui::Role::CheckBox)
-                        .aria_label(kind.label())
+                        .aria_label(if app.is_trashing {
+                            format!("{} (unavailable during cleanup)", kind.label())
+                        } else {
+                            kind.label().to_string()
+                        })
                         .aria_toggled(enabled.into())
+                        .when(app.is_trashing, |d| d.opacity(0.5))
                         .w(px(190.0))
                         .flex_none()
                         .flex()

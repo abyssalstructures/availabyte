@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::cache::CacheType;
@@ -58,18 +58,13 @@ pub fn analyze_insights(
     let mut stack = vec![(root, None::<usize>)];
     while let Some((id, mut enclosing)) = stack.pop() {
         let node = tree.node(id);
-        if let Some(kind) = cache_type(tree, id) {
+        if let Some(kind) = tree.cache_type(id) {
             if id == root {
                 continue;
             }
-            // Keep one target for nested dependencies and for the bytecode
-            // installed as part of a virtual environment. A mixed parent
-            // could otherwise silently include an excluded cache type.
-            let same_target = enclosing.is_some_and(|index| {
-                let outer = caches[index].kind;
-                outer == kind
-                    || (outer == CacheType::PythonEnvironments && kind == CacheType::PythonBytecode)
-            });
+            // Keep package internals together. A genuinely different nested
+            // cache may be excluded, even when it is below the display limit.
+            let same_target = enclosing.is_some_and(|index| caches[index].kind.owns(kind));
             if !same_target {
                 if let Some(index) = enclosing {
                     caches[index].contains_other_type = true;
@@ -195,7 +190,13 @@ fn inside_cache(path: &Path) -> bool {
             .and_then(Path::file_name)
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        CacheType::for_directory(parent, name).is_some()
+        let grandparent = dir
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        CacheType::for_directory(grandparent, parent, name).is_some()
     })
 }
 
@@ -217,13 +218,15 @@ fn cache_groups(
             .iter()
             .map(|&id| tree.size_of(id, metric))
             .fold(0, u64::saturating_add);
-        let sources: BTreeSet<_> = items
+        let mut sources: Vec<_> = items
             .iter()
             .map(|&id| kind.source(tree.name(tree.node(id).parent), tree.name(id)))
             .collect();
+        sources.sort_by_cached_key(|name| name.to_ascii_lowercase());
+        sources.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         let count = items.len();
         let unit = if count == 1 { "folder" } else { "folders" };
-        let names = sources.into_iter().collect::<Vec<_>>().join(", ");
+        let names = sources.join(", ");
         groups.push(InsightGroup {
             kind: InsightKind::Cache(kind),
             title: kind.label().to_string(),
@@ -234,54 +237,6 @@ fn cache_groups(
     }
     groups.sort_by_key(|group| std::cmp::Reverse(group.total_bytes));
     groups
-}
-
-fn has_child_named(tree: &DiskTree, dir_id: NodeId, target_name: &str) -> bool {
-    let mut cur = tree.node(dir_id).first_child;
-    while !cur.is_none() {
-        let child = tree.node(cur);
-        if !child.is_removed() && tree.name(cur).eq_ignore_ascii_case(target_name) {
-            return true;
-        }
-        cur = child.next_sibling;
-    }
-    false
-}
-
-fn cache_type(tree: &DiskTree, id: NodeId) -> Option<CacheType> {
-    let name = tree.name(id);
-    let parent = tree.node(id).parent;
-
-    if tree.node(id).is_cache() {
-        return CacheType::for_directory(tree.name(parent), name);
-    }
-
-    if name.eq_ignore_ascii_case("target") {
-        let sibling_marker = !parent.is_none()
-            && (has_child_named(tree, parent, "Cargo.toml")
-                || has_child_named(tree, parent, "pom.xml"));
-        return (sibling_marker
-            || has_child_named(tree, id, ".rustc_info.json")
-            || has_child_named(tree, id, "CACHEDIR.TAG"))
-        .then_some(CacheType::BuildOutputs);
-    }
-
-    if name.eq_ignore_ascii_case("build_cache") {
-        if has_child_named(tree, id, "CACHEDIR.TAG") {
-            return Some(CacheType::BuildOutputs);
-        }
-        if !parent.is_none() {
-            let parent_name = tree.name(parent);
-            return (parent_name.eq_ignore_ascii_case("appdata")
-                || parent_name.eq_ignore_ascii_case("local")
-                || parent_name.eq_ignore_ascii_case("caches")
-                || has_child_named(tree, parent, ".config")
-                || has_child_named(tree, parent, ".local"))
-            .then_some(CacheType::BuildOutputs);
-        }
-    }
-
-    None
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -478,10 +433,65 @@ mod tests {
     }
 
     #[test]
+    fn platform_cache_roots_protect_models_without_matching_source_checkouts() {
+        for (home, base) in [
+            ("home/.cache", "pip"),
+            ("home/Library/Caches", "pip"),
+            ("home/AppData/Local", "pnpm-cache"),
+        ] {
+            let mut tree = DiskTree::new_with_root(home.into());
+            let models = dir(&mut tree, NodeId::ROOT, "llama.cpp");
+            tree.add_child(models, "model.gguf", 512 * MB, 512 * MB, 1, NodeFlags::NONE);
+            let download = folder_with_file(&mut tree, NodeId::ROOT, base, 12);
+            tree.finalize();
+            let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW);
+            assert_eq!(groups.len(), 2);
+            let llms = group(&groups, CacheType::LocalModels);
+            assert_eq!(llms.items, [models]);
+            assert!(!llms.is_included(&AppSettings::default()));
+            assert_eq!(
+                group(&groups, CacheType::PackageDownloads).items,
+                [download]
+            );
+            assert!(inside_cache(&Path::new(home).join("llama.cpp/models")));
+        }
+        let mut tree = DiskTree::new_with_root("home".into());
+        let appdata = dir(&mut tree, NodeId::ROOT, "AppData");
+        let local = dir(&mut tree, appdata, "Local");
+        let yarn = dir(&mut tree, local, "Yarn");
+        let cache = folder_with_file(&mut tree, yarn, "Cache", 45);
+        folder_with_file(&mut tree, yarn, "bin", 45);
+        let docs = dir(&mut tree, NodeId::ROOT, "Documents");
+        for name in ["Local", "Caches", "Projects"] {
+            let parent = dir(&mut tree, docs, name);
+            folder_with_file(&mut tree, parent, "llama.cpp", 10);
+        }
+        tree.finalize();
+        let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].items, [cache]);
+        assert_eq!(groups[0].subtitle, "1 folder · Yarn");
+    }
+
+    #[test]
+    fn source_names_are_deduplicated_case_insensitively() {
+        let mut tree = DiskTree::new_with_root("home".into());
+        let a = dir(&mut tree, NodeId::ROOT, "a");
+        let b = dir(&mut tree, NodeId::ROOT, "b");
+        folder_with_file(&mut tree, a, "DXCache", 12);
+        folder_with_file(&mut tree, b, "dxcache", 6);
+        tree.finalize();
+        let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW);
+        assert_eq!(groups[0].subtitle, "2 folders · DXCache");
+    }
+
+    #[test]
     fn custom_scan_inside_a_model_store_does_not_suggest_old_weights() {
         for path in [
             "home/.ollama/models",
             "home/.ollama/models/blobs",
+            "home/AppData/Local/llama.cpp",
+            "home/Library/Caches/llama.cpp/snapshots",
             "home/.cache/huggingface/hub/models--lab--model/snapshots",
         ] {
             let mut tree = DiskTree::new_with_root(path.into());
@@ -517,6 +527,39 @@ mod tests {
         assert_eq!(dependencies.items, [outer]);
         assert_eq!(dependencies.total_bytes, 27 * MB);
         assert_eq!(group(&groups, CacheType::LocalModels).items, [models]);
+    }
+
+    #[test]
+    fn dependency_stores_keep_their_internal_files_together() {
+        let mut tree = DiskTree::new_with_root("home".into());
+        let modules = folder_with_file(&mut tree, NodeId::ROOT, "node_modules", 300);
+        let gyp = dir(&mut tree, modules, "node-gyp");
+        let bytecode = dir(&mut tree, gyp, "__pycache__");
+        tree.add_child(bytecode, "a.pyc", 4096, 4096, 1, NodeFlags::NONE);
+        let cache = dir(&mut tree, NodeId::ROOT, ".cache");
+        let yarn = dir(&mut tree, cache, "yarn");
+        let v6 = dir(&mut tree, yarn, "v6");
+        let package = dir(&mut tree, v6, "npm-example");
+        folder_with_file(&mut tree, package, "node_modules", 12);
+        let uv = folder_with_file(&mut tree, cache, "uv", 50);
+        let ollama = dir(&mut tree, uv, ".ollama");
+        folder_with_file(&mut tree, ollama, "models", 1);
+        let python = folder_with_file(&mut tree, NodeId::ROOT, ".venv", 72);
+        folder_with_file(&mut tree, python, "node_modules", 1);
+        let target = folder_with_file(&mut tree, NodeId::ROOT, "target", 60);
+        tree.add_child(NodeId::ROOT, "Cargo.toml", 512, 4096, 1, NodeFlags::NONE);
+        folder_with_file(&mut tree, target, "__pycache__", 1);
+        tree.finalize();
+
+        let groups = analyze_insights(&tree, NodeId::ROOT, SizeMetric::Allocated, NOW);
+        assert_eq!(group(&groups, CacheType::NodeModules).items, [modules]);
+        assert_eq!(group(&groups, CacheType::PackageDownloads).items, [yarn]);
+        assert_eq!(
+            group(&groups, CacheType::PythonEnvironments).items,
+            [python]
+        );
+        assert_eq!(group(&groups, CacheType::BuildOutputs).items, [target]);
+        assert_eq!(groups.len(), 4);
     }
 
     #[test]
