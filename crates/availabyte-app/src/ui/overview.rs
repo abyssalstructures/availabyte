@@ -32,6 +32,7 @@ pub fn render_overview(
     let chart_path = tree.full_path(app.current_root);
     let rows = app.filtered_nodes.clone();
     let staged_snapshot = app.staged_nodes.clone();
+    let can_stage = !app.is_trashing;
     let selected = app.selected_node;
     let is_searching = !app.search_query.trim().is_empty();
     let search_root = is_searching.then(|| chart_path.clone());
@@ -579,22 +580,24 @@ pub fn render_overview(
                                                                     } else {
                                                                         p.card_alt
                                                                     })
-                                                                    .cursor_pointer()
                                                                     .flex()
                                                                     .items_center()
                                                                     .justify_center()
                                                                     .text_xs()
                                                                     .text_color(gpui::white())
-                                                                    .on_mouse_down(
-                                                                        MouseButton::Left,
-                                                                        cx.listener(
-                                                                            move |this, _, _, cx| {
-                                                                                this.toggle_stage(
-                                                                                    id, cx,
-                                                                                );
-                                                                            },
-                                                                        ),
-                                                                    )
+                                                                    .when(!can_stage, |c| c.opacity(0.5))
+                                                                    .when(can_stage, |c| {
+                                                                        c.cursor_pointer().on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            cx.listener(
+                                                                                move |this, _, _, cx| {
+                                                                                    this.toggle_stage(
+                                                                                        id, cx,
+                                                                                    );
+                                                                                },
+                                                                            ),
+                                                                        )
+                                                                    })
                                                                     .when(is_staged, |c| {
                                                                         c.child("✓")
                                                                     }),
