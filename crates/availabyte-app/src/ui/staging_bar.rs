@@ -45,14 +45,15 @@ pub fn render_staging_bar(
                         .rounded(px(6.0))
                         .text_xs()
                         .text_color(p.text_secondary)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.hover))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.clear_staged(cx);
-                            }),
-                        )
+                        .when(app.is_trashing, |d| d.opacity(0.5))
+                        .when(!app.is_trashing, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(p.hover)).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.clear_staged(cx);
+                                }),
+                            )
+                        })
                         .child("Clear"),
                 ),
         )
