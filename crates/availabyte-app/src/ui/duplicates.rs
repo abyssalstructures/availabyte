@@ -340,13 +340,15 @@ pub fn render_duplicates(app: &AvailabyteApp, cx: &mut Context<AvailabyteApp>) -
                                                 } else {
                                                     p.text_primary
                                                 })
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.toggle_stage(nid, cx);
-                                                    }),
-                                                )
+                                                .when(app.is_trashing, |d| d.opacity(0.5))
+                                                .when(!app.is_trashing, |d| {
+                                                    d.cursor_pointer().on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.toggle_stage(nid, cx);
+                                                        }),
+                                                    )
+                                                })
                                                 .child(if staged { "Staged" } else { "Stage" })
                                                 .into_any_element()
                                         }),
