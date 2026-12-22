@@ -43,9 +43,9 @@ Pre-built binaries are published on [GitHub Releases](https://github.com/abyssal
 
 | Platform | Status | Release | Notes |
 | --- | --- | --- | --- |
-| Windows (`x86_64`) | **Primary** | [v0.3.0](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.0) | Built from `master`. Portable ZIP (`availabyte-app.exe` + `availabyte.exe`). Run elevated to enable raw NTFS `$MFT` acceleration. |
-| macOS (`arm64`) | **Experimental** | [v0.3.0-macos-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.0-macos-exp.1) | Built from `experimental/macos`. Ad-hoc signed `Availabyte.app` + CLI ZIP. See first-launch note below. |
-| Linux (`x86_64`) | **Experimental** | [v0.3.0-linux-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.0-linux-exp.1) | Built from `experimental/linux`. Ubuntu 24.04 (`glibc 2.39+`), Wayland & X11. Includes `./install.sh` for `~/.local/bin` + desktop entry. |
+| Windows (`x86_64`) | **Primary** | [v0.3.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.1) | Built from `master`. Portable ZIP (`availabyte-app.exe` + `availabyte.exe`). Run elevated to enable raw NTFS `$MFT` acceleration. |
+| macOS (`arm64`) | **Experimental** | [v0.3.1-macos-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.1-macos-exp.1) | Built from `experimental/macos`. Ad-hoc signed `Availabyte.app` + CLI ZIP. See first-launch note below. |
+| Linux (`x86_64`) | **Experimental** | [v0.3.1-linux-exp.1](https://github.com/abyssalstructures/availabyte/releases/tag/v0.3.1-linux-exp.1) | Built from `experimental/linux`. Ubuntu 24.04 (`glibc 2.39+`), Wayland & X11. Includes `./install.sh` for `~/.local/bin` + desktop entry. |
 
 ### Platform notes
 
