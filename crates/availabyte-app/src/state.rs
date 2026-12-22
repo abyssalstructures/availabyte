@@ -896,18 +896,14 @@ impl AvailabyteApp {
     }
 
     pub fn toggle_stage(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if id == NodeId::ROOT {
-            return;
+        if toggle_staged(
+            self.tree.as_deref(),
+            id,
+            self.is_trashing,
+            &mut self.staged_nodes,
+        ) {
+            cx.notify();
         }
-        if !self.staged_nodes.remove(&id) {
-            if let Some(tree) = &self.tree
-                && !tree.is_live(id)
-            {
-                return;
-            }
-            self.staged_nodes.insert(id);
-        }
-        cx.notify();
     }
 
     pub fn included_insights(&self) -> impl Iterator<Item = (usize, &InsightGroup)> {
@@ -969,9 +965,10 @@ impl AvailabyteApp {
     }
 
     pub fn clear_staged(&mut self, cx: &mut Context<Self>) {
-        self.staged_nodes.clear();
-        self.confirm_trash_open = false;
-        cx.notify();
+        if clear_staged(self.is_trashing, &mut self.staged_nodes) {
+            self.confirm_trash_open = false;
+            cx.notify();
+        }
     }
 
     pub fn coalesced_staged_nodes(&self) -> Vec<NodeId> {
@@ -1051,35 +1048,7 @@ impl AvailabyteApp {
 
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let paths: Vec<PathBuf> = pairs.iter().map(|p| p.1.clone()).collect();
-            let results = move_to_trash(&paths);
-            let mut updated_tree = (*tree_arc).clone();
-            let mut trashed_count = 0usize;
-            let mut freed_bytes = 0u64;
-            let mut failures = 0usize;
-
-            for ((id, _), (_, res)) in pairs.into_iter().zip(results) {
-                match res {
-                    Ok(()) => {
-                        freed_bytes = freed_bytes.saturating_add(updated_tree.size_of(id, metric));
-                        updated_tree.mark_removed(id);
-                        trashed_count += 1;
-                    }
-                    Err(_) => {
-                        failures += 1;
-                    }
-                }
-            }
-
-            let updated_insights =
-                analyze_insights(&updated_tree, NodeId::ROOT, metric, unix_now_secs());
-            let _ = tx.send((
-                updated_tree,
-                updated_insights,
-                trashed_count,
-                freed_bytes,
-                failures,
-            ));
+            let _ = tx.send(trash_batch(&tree_arc, pairs, metric, move_to_trash));
         });
 
         cx.spawn(async move |this, cx| {
@@ -1088,7 +1057,13 @@ impl AvailabyteApp {
                     .timer(Duration::from_millis(60))
                     .await;
                 match rx.try_recv() {
-                    Ok((updated_tree, updated_insights, trashed_count, freed_bytes, failures)) => {
+                    Ok(TrashOutcome {
+                        updated_tree,
+                        updated_insights,
+                        trashed_count,
+                        freed_bytes,
+                        failures,
+                    }) => {
                         let _ = this.update(cx, |app, cx| {
                             app.is_trashing = false;
                             if app.tree_generation != tree_gen {
@@ -1753,6 +1728,79 @@ pub(crate) fn staged_ancestor(
     None
 }
 
+/// Returns whether the tray changed. The trash worker holds a fixed batch, so
+/// an edit made while it runs could not affect what gets moved.
+fn toggle_staged(
+    tree: Option<&DiskTree>,
+    id: NodeId,
+    is_trashing: bool,
+    staged: &mut HashSet<NodeId>,
+) -> bool {
+    if is_trashing || id == NodeId::ROOT {
+        return false;
+    }
+    if staged.remove(&id) {
+        return true;
+    }
+    if tree.is_some_and(|tree| !tree.is_live(id)) {
+        return false;
+    }
+    staged.insert(id)
+}
+
+/// Returns whether clearing was allowed. See [`toggle_staged`].
+fn clear_staged(is_trashing: bool, staged: &mut HashSet<NodeId>) -> bool {
+    if !is_trashing {
+        staged.clear();
+    }
+    !is_trashing
+}
+
+struct TrashOutcome {
+    updated_tree: DiskTree,
+    updated_insights: Vec<InsightGroup>,
+    trashed_count: usize,
+    freed_bytes: u64,
+    failures: usize,
+}
+
+/// Failed items stay live in the updated tree, which keeps them staged for a retry.
+fn trash_batch(
+    tree: &DiskTree,
+    batch: Vec<(NodeId, PathBuf)>,
+    metric: SizeMetric,
+    move_paths: impl FnOnce(&[PathBuf]) -> Vec<(PathBuf, Result<(), String>)>,
+) -> TrashOutcome {
+    let paths: Vec<PathBuf> = batch.iter().map(|p| p.1.clone()).collect();
+    let results = move_paths(&paths);
+    let mut updated_tree = tree.clone();
+    let mut trashed_count = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut failures = 0usize;
+
+    for ((id, _), (_, res)) in batch.into_iter().zip(results) {
+        match res {
+            Ok(()) => {
+                freed_bytes = freed_bytes.saturating_add(updated_tree.size_of(id, metric));
+                updated_tree.mark_removed(id);
+                trashed_count += 1;
+            }
+            Err(_) => {
+                failures += 1;
+            }
+        }
+    }
+
+    let updated_insights = analyze_insights(&updated_tree, NodeId::ROOT, metric, unix_now_secs());
+    TrashOutcome {
+        updated_tree,
+        updated_insights,
+        trashed_count,
+        freed_bytes,
+        failures,
+    }
+}
+
 fn stage_suggestions(
     tree: &DiskTree,
     group: &InsightGroup,
@@ -1876,6 +1924,62 @@ mod tests {
         assert_eq!(staged_ancestor(&tree, keep, &staged), Some(outer));
         assert!(!stage_extras(&tree, &[keep, extra], &mut staged));
         assert_eq!(staged, HashSet::from([outer, keep]));
+    }
+}
+
+#[cfg(test)]
+mod trash_tests {
+    use super::*;
+    use availabyte_core::NodeFlags;
+
+    #[test]
+    fn tray_is_frozen_while_the_worker_runs_and_keeps_failures_for_a_retry() {
+        let mut tree = DiskTree::new_with_root("root".into());
+        let moved = tree.add_child(NodeId::ROOT, "moved", 5, 5, 1, NodeFlags::NONE);
+        let locked = tree.add_child(NodeId::ROOT, "locked", 3, 3, 1, NodeFlags::NONE);
+        let late = tree.add_child(NodeId::ROOT, "late", 1, 1, 1, NodeFlags::NONE);
+        tree.finalize();
+        let tree = Arc::new(tree);
+        let mut staged = HashSet::from([moved, locked]);
+
+        let batch = [moved, locked].map(|id| (id, tree.full_path(id))).to_vec();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel::<()>();
+        let worker_tree = tree.clone();
+        let worker = std::thread::spawn(move || {
+            trash_batch(&worker_tree, batch, SizeMetric::Allocated, |paths| {
+                started_tx.send(paths.to_vec()).unwrap();
+                resume_rx.recv().unwrap();
+                vec![
+                    (paths[0].clone(), Ok(())),
+                    (paths[1].clone(), Err("in use".into())),
+                ]
+            })
+        });
+
+        let handed_over = started_rx.recv().unwrap();
+        assert_eq!(handed_over, [tree.full_path(moved), tree.full_path(locked)]);
+        assert!(!toggle_staged(Some(&tree), moved, true, &mut staged));
+        assert!(!toggle_staged(Some(&tree), late, true, &mut staged));
+        assert!(!clear_staged(true, &mut staged));
+        assert_eq!(staged, HashSet::from([moved, locked]));
+
+        resume_tx.send(()).unwrap();
+        let outcome = worker.join().unwrap();
+        assert_eq!((outcome.trashed_count, outcome.failures), (1, 1));
+        assert_eq!(outcome.freed_bytes, 5);
+        staged.retain(|&id| outcome.updated_tree.is_live(id));
+        assert_eq!(staged, HashSet::from([locked]));
+
+        let tree = &outcome.updated_tree;
+        assert!(!toggle_staged(Some(tree), moved, false, &mut staged));
+        assert!(toggle_staged(Some(tree), late, false, &mut staged));
+        assert_eq!(staged, HashSet::from([locked, late]));
+        assert!(toggle_staged(Some(tree), late, false, &mut staged));
+        assert!(!toggle_staged(Some(tree), NodeId::ROOT, false, &mut staged));
+        assert_eq!(staged, HashSet::from([locked]));
+        assert!(clear_staged(false, &mut staged));
+        assert!(staged.is_empty());
     }
 }
 
